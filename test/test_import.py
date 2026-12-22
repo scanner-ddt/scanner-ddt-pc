@@ -36,4 +36,25 @@ for r in righe: ws.append(r)
 f = T / "g.xlsx"; wb.save(f)
 assert core.righe_excel(f, "Fornitori")[1] == ["IT", "BD", "SOFI S.a.s", "1", ""]
 assert core.leggi_elenco_excel(f, "Fornitori")[0] == ("1", "SOFI S.a.s")
+# 6) foglio come il gestionale: PROG. = fornitore + biomassa, stesso fornitore su più righe
+g = [[""], ["PROG.", "DENOMINAZIONE", "P.IVA", "COD. IMPIANTO", "CAT. BIOMASSA", "COD. BIOMASSA", "CAT. FEEDSTOCK", "COD. FEEDSTOCK"],
+     ["0uno", "La Quercia Soc", "1800490714", "BD", "Effluenti", "EF", "Digestato Tal quale", "DQ"],
+     ["0bis", "La Quercia Soc", "1800490714", "BD", "Effluenti", "EF", "Digestato Separato", "DS"],
+     ["1", "Soc. Agr. Don Matteo", "4064520712", "BD", "Colture dedicate", "CD", "Insilato triticale", "IT"],
+     ["2", "Soc. Agr. Don Matteo", "4064520712", "BD", "Sottoprod.", "SA", "Paglia", "PG"],
+     ["3", "Soc. Agr. Don Matteo", "4064520712", "BD", "Sottoprod.", "SA", "Fieno", "FI"],
+     ["4", "Di Carlo", "4064620711", "BD", "Colture dedicate", "CD", "Insilato triticale", "IT"],
+     ["5", "Di Carlo", "4064620711", "BD", "Colture dedicate", "CD", "Insilato triticale", "IT"]]
+ini, cc, cn = core.rileva_colonne(g)
+assert (ini, cc, cn) == (2, 0, 1), (ini, cc, cn)
+det = core.rileva_dettaglio(g, ini, cc, cn)
+assert det == 6, det
+v = core.voci_da_righe(g, ini, cc, cn, det)
+print(v)
+assert len(v) == 7 and v[3] == ("2", "Soc. Agr. Don Matteo – Paglia")
+assert v[5][1].endswith("(ID 4)") and v[6][1].endswith("(ID 5)")  # stesso nome e biomassa, ID diversi: nessuno perso
+b = core.Archivio(T / "arch2")
+agg, mod, salt = b.importa_voci("fornitori", v)
+assert (agg, mod, salt) == (7, 0, []), (agg, mod, salt)
+assert core.rileva_dettaglio([["ID", "Nome"], ["1", "A"], ["2", "B"]], 1, 0, 1) == -1  # nomi unici: niente dettaglio
 print("TEST IMPORT SUPERATI")

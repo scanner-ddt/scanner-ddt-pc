@@ -853,31 +853,41 @@ class App(tk.Tk):
             carica()
 
     def _scegli_colonne(self, padre, righe: list[list[str]], titolo: str):
-        """Mostra le prime righe del foglio e fa scegliere colonna ID, colonna nome e riga di partenza.
-        -> (prima riga dati, colonna ID o -1, colonna nome) oppure None."""
+        """Mostra le prime righe del foglio e fa scegliere colonna ID, colonna nome, eventuale colonna
+        da aggiungere al nome e riga di partenza. -> (prima riga dati, col. ID o -1, col. nome, col. dettaglio o -1)."""
+        from collections import Counter
         from openpyxl.utils import get_column_letter
-        n_col = max(len(r) for r in righe)
-        n_col = max(1, min(n_col, 26))
+        n_col = max(1, min(max(len(r) for r in righe), 40))
         lettere = [get_column_letter(i + 1) for i in range(n_col)]
         inizio0, cod0, nom0 = core.rileva_colonne(righe)
+        det0 = core.rileva_dettaglio(righe, inizio0, cod0, nom0)
 
         win = tk.Toplevel(padre)
         win.title(f"Importa {titolo.lower()}: scegli le colonne")
-        win.configure(bg="white", padx=16, pady=12)
+        win.configure(bg="white", padx=14, pady=10)
         win.transient(padre)
         win.grab_set()
-        tk.Label(win, text="Ecco le prime righe del foglio. Indica dove sono l'ID e il nome, e da quale riga partono i dati.",
-                 bg="white").pack(anchor="w")
+        risultato: dict = {}
 
+        # pulsanti e scelte vanno impacchettati PRIMA della tabella, in basso: restano sempre visibili
+        bott = tk.Frame(win, bg="white")
+        bott.pack(side="bottom", fill="x", pady=(8, 0))
+        lbl = tk.Label(win, bg="white", justify="left", anchor="nw", font=(FONT, 9))
+        lbl.pack(side="bottom", fill="x", pady=(8, 0))
+        f = tk.Frame(win, bg="white")
+        f.pack(side="bottom", fill="x", pady=(8, 0))
+
+        tk.Label(win, text="Ecco le prime righe del foglio. Indica dove sono l'ID e il nome, e da quale riga partono i dati.",
+                 bg="white").pack(side="top", anchor="w")
         cornice = tk.Frame(win, bg="white")
-        cornice.pack(fill="both", expand=True, pady=8)
-        tv = ttk.Treeview(cornice, columns=["riga"] + lettere, show="headings", height=12)
+        cornice.pack(side="top", fill="both", expand=True, pady=(6, 0))
+        tv = ttk.Treeview(cornice, columns=["riga"] + lettere, show="headings", height=8)
         tv.heading("riga", text="Riga")
         tv.column("riga", width=44, anchor="e", stretch=False)
         for l in lettere:
             tv.heading(l, text=l)
-            tv.column(l, width=110, stretch=False)
-        for i, r in enumerate(righe[:40]):
+            tv.column(l, width=120, stretch=False)
+        for i, r in enumerate(righe[:60]):
             tv.insert("", "end", values=[i + 1] + [(r[j] if j < len(r) else "") for j in range(n_col)])
         sx = ttk.Scrollbar(cornice, orient="horizontal", command=tv.xview)
         sy = ttk.Scrollbar(cornice, orient="vertical", command=tv.yview)
@@ -890,44 +900,44 @@ class App(tk.Tk):
 
         opz_id = ["(nessun ID)"] + [f"Colonna {l}" for l in lettere]
         opz_nome = [f"Colonna {l}" for l in lettere]
-        f = tk.Frame(win, bg="white")
-        f.pack(fill="x")
+        opz_det = ["(niente)"] + [f"Colonna {l}" for l in lettere]
         tk.Label(f, text="Colonna ID:", bg="white").grid(row=0, column=0, sticky="w")
-        cb_id = ttk.Combobox(f, values=opz_id, state="readonly", width=14)
+        cb_id = ttk.Combobox(f, values=opz_id, state="readonly", width=12)
         cb_id.set(opz_id[cod0 + 1] if cod0 < n_col else opz_id[0])
-        cb_id.grid(row=0, column=1, padx=(4, 16))
+        cb_id.grid(row=0, column=1, padx=(4, 14), sticky="w")
         tk.Label(f, text="Colonna nome:", bg="white").grid(row=0, column=2, sticky="w")
-        cb_nome = ttk.Combobox(f, values=opz_nome, state="readonly", width=14)
+        cb_nome = ttk.Combobox(f, values=opz_nome, state="readonly", width=12)
         cb_nome.set(opz_nome[min(nom0, n_col - 1)])
-        cb_nome.grid(row=0, column=3, padx=(4, 16))
+        cb_nome.grid(row=0, column=3, padx=(4, 14), sticky="w")
         tk.Label(f, text="I dati iniziano dalla riga:", bg="white").grid(row=0, column=4, sticky="w")
         sp = ttk.Spinbox(f, from_=1, to=max(1, len(righe)), width=6)
         sp.set(inizio0 + 1)
-        sp.grid(row=0, column=5, padx=4)
-
-        lbl = tk.Label(win, bg="white", justify="left", anchor="w", font=("Segoe UI", 9))
-        lbl.pack(fill="x", pady=(10, 4))
-        risultato: dict = {}
+        sp.grid(row=0, column=5, padx=4, sticky="w")
+        tk.Label(f, text="Aggiungi al nome (facoltativo):", bg="white").grid(row=1, column=0, columnspan=2,
+                                                                              sticky="w", pady=(6, 0))
+        cb_det = ttk.Combobox(f, values=opz_det, state="readonly", width=12)
+        cb_det.set(opz_det[det0 + 1] if 0 <= det0 < n_col else opz_det[0])
+        cb_det.grid(row=1, column=2, columnspan=2, sticky="w", pady=(6, 0))
+        tk.Label(f, text="utile se lo stesso fornitore ha più ID (es. uno per biomassa)", bg="white", fg=GRIGIO,
+                 font=(FONT, 8)).grid(row=1, column=3, columnspan=3, sticky="w", padx=(110, 0), pady=(6, 0))
 
         def valori():
             try:
                 inizio = max(0, int(sp.get()) - 1)
             except ValueError:
                 inizio = 0
-            return inizio, opz_id.index(cb_id.get()) - 1, opz_nome.index(cb_nome.get())
+            return inizio, opz_id.index(cb_id.get()) - 1, opz_nome.index(cb_nome.get()), opz_det.index(cb_det.get()) - 1
 
         def aggiorna(*_):
-            inizio, c_cod, c_nome = valori()
-            voci = core.voci_da_righe(righe, inizio, c_cod, c_nome)
-            from collections import Counter
+            voci = core.voci_da_righe(righe, *valori())
             rip = sum(1 for c, k in Counter(c for c, _ in voci if c).items() if k > 1)
             testo = f"Verranno importate {len(voci)} voci. Prime righe:\n" + "\n".join(
-                f"   {c or '(senza ID)'} – {n}" for c, n in voci[:6])
+                f"   {c or '(senza ID)'} – {n}" for c, n in voci[:4])
             if rip:
-                testo += f"\n\n⚠ {rip} ID compaiono più volte: forse la colonna ID non è quella giusta."
-            lbl.config(text=testo, fg="#b00020" if rip else "black")
+                testo += f"\n⚠ {rip} ID compaiono più volte: forse la colonna ID non è quella giusta."
+            lbl.config(text=testo, fg="#b00020" if rip else INCHIOSTRO)
 
-        for w in (cb_id, cb_nome):
+        for w in (cb_id, cb_nome, cb_det):
             w.bind("<<ComboboxSelected>>", aggiorna)
         sp.configure(command=aggiorna)
         sp.bind("<KeyRelease>", aggiorna)
@@ -937,11 +947,17 @@ class App(tk.Tk):
             risultato["v"] = valori()
             win.destroy()
 
-        b = tk.Frame(win, bg="white")
-        b.pack(fill="x", pady=(8, 0))
-        ttk.Button(b, text="Importa", command=ok).pack(side="right")
-        ttk.Button(b, text="Annulla", command=win.destroy).pack(side="right", padx=6)
-        win.geometry("900x560")
+        tk.Button(bott, text="Importa", command=ok, bg=BLU, fg="white", relief="flat", padx=18, pady=4,
+                  font=(FONT, 10, "bold"), cursor="hand2").pack(side="right")
+        ttk.Button(bott, text="Annulla", command=win.destroy).pack(side="right", padx=8)
+        win.bind("<Return>", lambda e: ok())
+
+        # dimensione adatta allo schermo (anche con lo zoom di Windows al 125-150%)
+        win.update_idletasks()
+        larg = min(980, win.winfo_screenwidth() - 80)
+        alt = min(620, win.winfo_screenheight() - 120)
+        win.geometry(f"{larg}x{alt}+40+30")
+        win.minsize(600, 420)
         padre.wait_window(win)
         return risultato.get("v")
 

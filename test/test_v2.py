@@ -63,10 +63,11 @@ for row in [(1, "Oleificio Rossi srl", "sansa"), (2, "Azienda Agricola Bianchi",
 wb.create_sheet("Altro"); f = T / "GESTIONALE_2026.xlsx"; wb.save(f)
 print("fogli:", core.fogli_excel(f))
 voci = core.leggi_elenco_excel(f, "Anagrafiche"); print("voci:", voci)
-assert voci == [("1", "Oleificio Rossi srl"), ("2", "Azienda Agricola Bianchi"), ("3", "Vecchio Fornitore")]
+assert voci == [("1", "Oleificio Rossi srl – sansa"), ("2", "Azienda Agricola Bianchi – trinciato"),
+                ("3", "Vecchio Fornitore – letame"), ("4", "Oleificio Rossi srl – dup")]
 print("import:", a.importa_voci("fornitori", voci))
 print([(x["codice"], x["nome"]) for x in a.elenco("fornitori")])
-assert [x["codice"] for x in a.elenco("fornitori")] == ["1", "2", "3"]
+assert [x["codice"] for x in a.elenco("fornitori")] == ["1", "2", "3", "4", ""]
 print("re-import:", a.importa_voci("fornitori", voci))
 try:
     a.aggiungi_voce("fornitori", "Nuovo", "2"); print("ERRORE: doppio ID accettato")

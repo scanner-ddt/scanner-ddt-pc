@@ -83,7 +83,8 @@ def separa_nome(nome_file: str) -> tuple[str, str]:
 
 def chiave_naturale(s: str):
     """Ordinamento naturale: BD_999 prima di BD_1000."""
-    return [int(t) if t.isdigit() else t.lower() for t in re.split(r"(\d+)", s or "")]
+    # ogni pezzo è (tipo, valore): numeri e testo si confrontano sempre senza errori
+    return [(0, int(t), "") if t.isdigit() else (1, 0, t.lower()) for t in re.split(r"(\d+)", s or "") if t]
 
 
 # ----------------------------------------------------------- impostazioni
@@ -147,7 +148,7 @@ class Archivio:
         assert tabella in ("fornitori", "trasportatori")
         q = f"SELECT id, codice, nome, attivo FROM {tabella}" + (" WHERE attivo = 1" if solo_attivi else "")
         righe = self.db.execute(q).fetchall()
-        return sorted(righe, key=lambda r: (chiave_naturale(r["codice"]) if r["codice"] else [float("inf")], r["nome"].lower()))
+        return sorted(righe, key=lambda r: (chiave_naturale(r["codice"]) if r["codice"] else [(2, 0, "")], r["nome"].lower()))
 
     def _controlla_codice(self, tabella: str, codice: str, escludi_id: int | None = None) -> None:
         if not codice:
@@ -498,7 +499,8 @@ def righe_excel(file: Path, foglio: str) -> list[list[str]]:
         wb.close()
 
 
-_RE_INTEST_ID = re.compile(r"^(id|cod\.?|codice|cod\. ?fornitore|codice fornitore|n\.|n°|nr\.?|num\.?|numero)$")
+_RE_INTEST_ID = re.compile(r"^(id|cod\.?|codice|cod\. ?fornitore|codice fornitore|n\.|n°|nr\.?|num\.?|numero|prog\.?|progressivo)$")
+_RE_INTEST_DETTAGLIO = [re.compile(x) for x in (r"feedstock", r"matric", r"prodott", r"biomass", r"material")]
 _RE_INTEST_NOME = re.compile(r"fornitor|trasportat|nome|ragione|denominaz|ditta")
 
 
@@ -514,22 +516,53 @@ def rileva_colonne(righe: list[list[str]]) -> tuple[int, int, int]:
     return 0, 0, 1
 
 
-def voci_da_righe(righe: list[list[str]], inizio: int, c_cod: int, c_nome: int) -> list[tuple[str, str]]:
-    """Estrae (ID, nome) dalle righe, saltando nomi vuoti e nomi ripetuti. c_cod = -1: nessuna colonna ID."""
+def rileva_dettaglio(righe: list[list[str]], inizio: int, c_cod: int, c_nome: int) -> int:
+    """Colonna da aggiungere al nome quando lo stesso fornitore compare con più ID (es. una riga per biomassa).
+    Cerca nell'intestazione «feedstock», «matrice», «prodotto», «biomassa»… (non le colonne «cod.»). -1 se non serve."""
+    if inizio < 1:
+        return -1
+    nomi = [r[c_nome] for r in righe[inizio:] if c_nome < len(r) and r[c_nome]]
+    if len(nomi) == len({n.lower() for n in nomi}):
+        return -1  # ogni fornitore compare una volta sola: il nome basta
+    intest = [v.lower() for v in righe[inizio - 1]]
+    for rx in _RE_INTEST_DETTAGLIO:
+        for j, v in enumerate(intest):
+            if j not in (c_cod, c_nome) and rx.search(v) and not v.startswith("cod"):
+                return j
+    return -1
+
+
+def voci_da_righe(righe: list[list[str]], inizio: int, c_cod: int, c_nome: int,
+                  c_dettaglio: int = -1) -> list[tuple[str, str]]:
+    """Estrae (ID, nome) dalle righe. c_cod = -1: nessuna colonna ID. c_dettaglio >= 0: il suo valore
+    viene aggiunto al nome («Soc. Agr. Rossi – Paglia»), così ogni ID ha un nome riconoscibile.
+    Righe identiche (stesso ID e stesso nome) contano una volta; se due ID diversi avrebbero lo stesso
+    nome, al nome viene aggiunto «(ID …)» perché nessuno vada perso."""
     voci, visti = [], set()
     for r in righe[inizio:]:
         cod = r[c_cod] if 0 <= c_cod < len(r) else ""
         nome = r[c_nome] if c_nome < len(r) else ""
-        if nome and nome.lower() not in visti:
-            visti.add(nome.lower())
-            voci.append((cod, nome))
-    return voci
+        if not nome:
+            continue
+        det = r[c_dettaglio] if 0 <= c_dettaglio < len(r) else ""
+        if det:
+            nome = f"{nome} – {det}"
+        chiave = (cod.lower(), nome.lower())
+        if chiave in visti:
+            continue
+        visti.add(chiave)
+        voci.append((cod, nome))
+    # nomi uguali con ID diversi: li distingue con l'ID
+    from collections import Counter
+    conta = Counter(n.lower() for _, n in voci)
+    return [(c, f"{n} (ID {c})" if conta[n.lower()] > 1 and c else n) for c, n in voci]
 
 
 def leggi_elenco_excel(file: Path, foglio: str) -> list[tuple[str, str]]:
     """Lettura automatica (intestazione riconosciuta o colonne A/B). Restituisce [(codice, nome), ...]."""
     righe = righe_excel(file, foglio)
-    return voci_da_righe(righe, *rileva_colonne(righe))
+    inizio, c_cod, c_nome = rileva_colonne(righe)
+    return voci_da_righe(righe, inizio, c_cod, c_nome, rileva_dettaglio(righe, inizio, c_cod, c_nome))
 
 
 # ------------------------------------------------------------ export Excel
