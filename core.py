@@ -232,7 +232,8 @@ class Archivio:
         return aggiunti, aggiornati, saltati
 
     # ---- DDT
-    def ddt(self, mese: str = "", solo_da_associare: bool = False, cerca: str = "") -> list[dict]:
+    def ddt(self, mese: str = "", solo_da_associare: bool = False, cerca: str = "",
+            fornitori_ids: list[int] | None = None, trasportatori_ids: list[int] | None = None) -> list[dict]:
         q = """SELECT d.*, COALESCE(d.data_ticket, d.data) AS data_doc,
                       f.nome AS fornitore, f.codice AS codice_fornitore,
                       t.nome AS trasportatore, t.codice AS codice_trasportatore
@@ -244,10 +245,14 @@ class Archivio:
             par.append(mese)
         if solo_da_associare:
             q += " AND (d.fornitore_id IS NULL OR d.trasportatore_id IS NULL)"
+        for colonna, ids in (("d.fornitore_id", fornitori_ids), ("d.trasportatore_id", trasportatori_ids)):
+            if ids is not None:  # lista vuota = nessuna voce corrisponde al filtro: nessun DDT
+                q += f" AND {colonna} IN ({','.join('?' * len(ids))})" if ids else " AND 0"
+                par += [int(i) for i in ids]
         if cerca:
             q += """ AND (d.nome_file LIKE ? OR d.progressivo LIKE ? OR d.numero_ddt LIKE ? OR f.nome LIKE ?
-                      OR f.codice LIKE ? OR t.nome LIKE ? OR d.note LIKE ?)"""
-            par += [f"%{cerca}%"] * 7
+                      OR f.codice LIKE ? OR t.nome LIKE ? OR t.codice LIKE ? OR d.note LIKE ?)"""
+            par += [f"%{cerca}%"] * 8
         righe = [dict(r) for r in self.db.execute(q, par).fetchall()]
         for r in righe:
             r["stato"] = "Associato" if r["fornitore_id"] and r["trasportatore_id"] else "Da associare"

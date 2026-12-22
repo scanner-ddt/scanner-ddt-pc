@@ -75,6 +75,13 @@ except ValueError as ex:
     print("doppio ID bloccato:", ex)
 t = a.aggiungi_voce("trasportatori", "Trasporti Verdi")
 a.associa(r["6619"]["id"], a.elenco("fornitori")[0]["id"], t)
+# filtri per fornitore e trasportatore
+tutti = len(a.ddt())
+assert [x["id"] for x in a.ddt(fornitori_ids=[a.elenco("fornitori")[0]["id"]])] == [r["6619"]["id"]]
+assert [x["id"] for x in a.ddt(trasportatori_ids=[t])] == [r["6619"]["id"]]
+assert a.ddt(fornitori_ids=[]) == [] and len(a.ddt(fornitori_ids=None)) == tutti
+assert len(a.ddt(cerca="Trasporti Verdi")) == 1
+print("filtri fornitore/trasportatore ok")
 
 print("--- export")
 mese = "2026-11"; out = core.esporta_excel(a, mese, arch / "Export")

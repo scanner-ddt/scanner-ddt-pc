@@ -20,8 +20,16 @@ try:  # scritto da GitHub durante la compilazione
 except ImportError:
     VERSIONE = "sviluppo"
 
-BLU, BLU_CHIARO, ROSSO, VERDE, CARTA, INCHIOSTRO, GRIGIO = (
-    "#2340C9", "#E7EBFF", "#D7263D", "#1D7A45", "#F6F4EF", "#141A2E", "#5D6377")
+# palette della nuova grafica: verde impianto, ambra per «da associare», fondo grigio caldo
+SCURO, ACCENTO, ACCENTO_SCURO, ACCENTO_CHIARO = "#17211C", "#1F6F4A", "#15523A", "#E8F1EC"
+AMBRA, AMBRA_TESTO, AMBRA_CHIARO, VERDE_OK = "#E0961F", "#7A4B06", "#FBEFD9", "#2E9B63"
+FONDO, BORDO, BORDO_CAMPO, TESTA_TAB, SELEZIONE = "#F3F4F1", "#DDE1DA", "#CBD2C9", "#F7F8F5", "#DCEBE2"
+INCHIOSTRO, GRIGIO, ROSSO = "#1B2420", "#56625B", "#B42318"
+BLU, BLU_CHIARO, VERDE, CARTA = ACCENTO, ACCENTO_CHIARO, "#1D7A45", FONDO   # nomi usati dalle finestre secondarie
+MESI_IT = ["gennaio", "febbraio", "marzo", "aprile", "maggio", "giugno", "luglio", "agosto", "settembre",
+           "ottobre", "novembre", "dicembre"]
+GIORNI_IT = ["Lunedì", "Martedì", "Mercoledì", "Giovedì", "Venerdì", "Sabato", "Domenica"]
+GIORNI_BREVI = ["Lun", "Mar", "Mer", "Gio", "Ven", "Sab", "Dom"]
 FONT = "Segoe UI" if sys.platform == "win32" else "DejaVu Sans"
 
 
@@ -58,6 +66,188 @@ def trova_cartella_drive() -> Path | None:
 def etichetta(r) -> str:
     """Come appare un fornitore/trasportatore nelle tendine: «ID – Nome»."""
     return f"{r['codice']} – {r['nome']}" if r["codice"] else r["nome"]
+
+
+def corrisponde(testo: str, voce: str) -> bool:
+    """Tutte le parole scritte devono comparire nella voce (in qualsiasi ordine, maiuscole o minuscole)."""
+    v = voce.lower()
+    return all(p in v for p in testo.lower().split())
+
+
+class CampoCerca(ttk.Frame):
+    """Campo con tendina che si filtra mentre si scrive: «don pagl» trova «2 – Soc. Agr. Don Matteo – Paglia».
+    Frecce su/giù per scorrere, Invio o clic per scegliere, Esc per chiudere, ▾ per vedere tutto l'elenco."""
+
+    TASTI_NAVIGAZIONE = {"Up", "Down", "Return", "KP_Enter", "Escape", "Tab", "Shift_L", "Shift_R",
+                         "Control_L", "Control_R", "Alt_L", "Alt_R", "Left", "Right", "Home", "End"}
+
+    def __init__(self, padre, al_cambio=None, al_invio=None, larghezza: int = 30, segnaposto: str = "",
+                 sfondo: str = "white"):
+        super().__init__(padre, style="Bianco.TFrame" if sfondo == "white" else "TFrame")
+        self.valori: list[str] = []
+        self.al_cambio, self.al_invio = al_cambio, al_invio
+        self.var = tk.StringVar()
+        self.entry = ttk.Entry(self, textvariable=self.var, width=larghezza)
+        self.entry.pack(side="left", fill="x", expand=True)
+        self.btn = ttk.Button(self, text="▾", width=2, style="Freccia.TButton", command=self.mostra_tutto,
+                              takefocus=False)
+        self.btn.pack(side="left", fill="y")
+        self.popup: tk.Toplevel | None = None
+        self.lb: tk.Listbox | None = None
+        self._ultimo = ""
+        self.entry.bind("<KeyRelease>", self._tasto)
+        self.entry.bind("<Down>", lambda e: self._muovi(1))
+        self.entry.bind("<Up>", lambda e: self._muovi(-1))
+        self.entry.bind("<Return>", self._invio)
+        self.entry.bind("<KP_Enter>", self._invio)
+        self.entry.bind("<Escape>", lambda e: self.chiudi())
+        self.entry.bind("<FocusOut>", lambda e: (self.after(200, self._forse_chiudi), self.after(10, self._aiuto)))
+        # testo grigio di aiuto quando il campo è vuoto (non fa parte del valore)
+        self.lbl_aiuto = tk.Label(self.entry, text=segnaposto, fg="#8A958E", bg="white", font=(FONT, 10),
+                                  cursor="xterm", anchor="w")
+        self.lbl_aiuto.bind("<Button-1>", lambda e: self.entry.focus_set())
+        self.var.trace_add("write", lambda *a: self._aiuto())
+        self.entry.bind("<FocusIn>", lambda e: self._aiuto(), add="+")
+        self._aiuto()
+
+    def _aiuto(self):
+        try:
+            if self.lbl_aiuto.cget("text") and not self.var.get() and self.focus_get() != self.entry:
+                self.lbl_aiuto.place(x=6, rely=0.5, anchor="w")
+            else:
+                self.lbl_aiuto.place_forget()
+        except (KeyError, tk.TclError):
+            pass
+
+    # API compatibile con il Combobox usato prima
+    def get(self) -> str:
+        return self.var.get()
+
+    def set(self, testo: str) -> None:
+        self.var.set(testo or "")
+        self._ultimo = self.var.get()
+
+    def imposta_valori(self, valori: list[str]) -> None:
+        self.valori = list(valori)
+
+    def focus_set(self):
+        self.entry.focus_set()
+
+    # tendina
+    def _apri(self, voci: list[str]):
+        if not voci:
+            self.chiudi()
+            return
+        if not self.popup:
+            self.popup = tk.Toplevel(self)
+            self.popup.wm_overrideredirect(True)
+            self.popup.transient(self.winfo_toplevel())
+            fr = tk.Frame(self.popup, bg="white", highlightthickness=1, highlightbackground=BORDO_CAMPO)
+            fr.pack(fill="both", expand=True)
+            self.lb = tk.Listbox(fr, font=(FONT, 10), activestyle="none", selectbackground=ACCENTO_CHIARO,
+                                 selectforeground=ACCENTO_SCURO, bd=0, highlightthickness=0, exportselection=False)
+            sb = ttk.Scrollbar(fr, orient="vertical", command=self.lb.yview)
+            self.lb.configure(yscrollcommand=sb.set)
+            self.lb.pack(side="left", fill="both", expand=True)
+            sb.pack(side="right", fill="y")
+            self.lb.bind("<ButtonRelease-1>", lambda e: self._scegli())
+            self.lb.bind("<MouseWheel>", lambda e: (self.lb.yview_scroll(int(-e.delta / 120), "units"), "break")[1])
+        self.lb.delete(0, "end")
+        for v in voci:
+            self.lb.insert("end", v)
+        corrente = self.var.get()
+        if corrente in voci:
+            i = voci.index(corrente)
+            self.lb.selection_set(i)
+            self.lb.see(i)
+        self.lb.configure(height=min(10, len(voci)))
+        self.update_idletasks()
+        x, y = self.winfo_rootx(), self.winfo_rooty() + self.winfo_height()
+        larg = max(self.winfo_width(), 380)
+        alt = self.lb.winfo_reqheight() + 4
+        if y + alt > self.winfo_screenheight() - 40:  # non c'è spazio sotto: apre verso l'alto
+            y = self.winfo_rooty() - alt
+        self.popup.geometry(f"{larg}x{alt}+{x}+{y}")
+        self.popup.deiconify()
+        self.popup.lift()
+
+    def chiudi(self):
+        if self.popup:
+            self.popup.destroy()
+            self.popup = self.lb = None
+
+    def aperta(self) -> bool:
+        return self.popup is not None
+
+    def _forse_chiudi(self):
+        try:
+            f = self.focus_get()
+        except (KeyError, tk.TclError):
+            f = None
+        if f not in (self.entry, self.lb):
+            self.chiudi()
+            self._notifica()
+
+    def mostra_tutto(self):
+        if self.aperta():
+            self.chiudi()
+            return
+        self.entry.focus_set()
+        self._apri(self.valori)
+
+    def filtrate(self) -> list[str]:
+        t = self.var.get().strip()
+        return [v for v in self.valori if corrisponde(t, v)] if t else list(self.valori)
+
+    def _tasto(self, e):
+        if e.keysym in self.TASTI_NAVIGAZIONE:
+            return
+        if self.var.get().strip():
+            self._apri(self.filtrate())
+        else:
+            self.chiudi()
+        self._notifica()
+
+    def _muovi(self, passo: int):
+        if not self.aperta():
+            self._apri(self.filtrate())
+            if not self.aperta():
+                return "break"
+        n = self.lb.size()
+        s = self.lb.curselection()
+        i = (s[0] + passo) if s else (0 if passo > 0 else n - 1)
+        i = max(0, min(n - 1, i))
+        self.lb.selection_clear(0, "end")
+        self.lb.selection_set(i)
+        self.lb.see(i)
+        return "break"
+
+    def _scegli(self):
+        if self.lb and self.lb.curselection():
+            self.var.set(self.lb.get(self.lb.curselection()[0]))
+            self.entry.icursor("end")
+        self.chiudi()
+        self.entry.focus_set()
+        self._notifica()
+
+    def _invio(self, e=None):
+        if self.aperta():
+            if not self.lb.curselection() and self.lb.size() == 1:
+                self.lb.selection_set(0)  # un solo risultato: Invio lo sceglie
+            if self.lb.curselection():
+                self._scegli()
+                return "break"
+            self.chiudi()
+        if self.al_invio:
+            self.al_invio()
+        return "break"
+
+    def _notifica(self):
+        if self.var.get() != self._ultimo:
+            self._ultimo = self.var.get()
+            if self.al_cambio:
+                self.al_cambio()
+
 
 
 def migliaia(n) -> str:
@@ -100,170 +290,365 @@ class App(tk.Tk):
             s.theme_use("clam")
         except tk.TclError:
             pass
-        s.configure(".", font=(FONT, 10), background=CARTA, foreground=INCHIOSTRO)
-        s.configure("Treeview", rowheight=28, font=(FONT, 10), fieldbackground="white", background="white")
-        s.configure("Treeview.Heading", font=(FONT, 10, "bold"), background=BLU_CHIARO, foreground=INCHIOSTRO)
-        s.map("Treeview", background=[("selected", BLU)], foreground=[("selected", "white")])
-        s.configure("Testata.TButton", font=(FONT, 10, "bold"), padding=(12, 6), background="white", foreground=BLU)
-        s.map("Testata.TButton", background=[("active", BLU_CHIARO)])
-        s.configure("Primario.TButton", font=(FONT, 11, "bold"), padding=(14, 8), background=BLU, foreground="white")
-        s.map("Primario.TButton", background=[("active", "#1A33A8"), ("disabled", "#9AA6E0")])
-        s.configure("TButton", padding=(10, 5))
-        s.configure("Piccolo.TButton", padding=(6, 3))
+        s.configure(".", font=(FONT, 10), background=FONDO, foreground=INCHIOSTRO, bordercolor=BORDO_CAMPO,
+                    lightcolor="white", darkcolor=BORDO_CAMPO, troughcolor=FONDO, focuscolor=ACCENTO)
+        s.configure("Bianco.TFrame", background="white")
+        s.configure("Treeview", rowheight=30, font=(FONT, 10), fieldbackground="white", background="white",
+                    foreground=INCHIOSTRO, borderwidth=0, indent=0)
+        s.layout("Treeview.Item", [("Treeitem.padding", {"sticky": "nswe", "children": [
+            ("Treeitem.image", {"side": "left", "sticky": ""}),
+            ("Treeitem.text", {"side": "left", "sticky": ""})]})])  # niente triangolini dei gruppi
+        s.configure("Treeview.Heading", font=(FONT, 9, "bold"), background=TESTA_TAB, foreground=GRIGIO,
+                    relief="flat", borderwidth=0, padding=(6, 7))
+        s.map("Treeview.Heading", background=[("active", "#ECEFEA")])
+        s.map("Treeview", background=[("selected", SELEZIONE)], foreground=[("selected", INCHIOSTRO)])
+        s.configure("TEntry", padding=(7, 5), fieldbackground="white", bordercolor=BORDO_CAMPO, lightcolor="white")
+        s.map("TEntry", bordercolor=[("focus", ACCENTO)], lightcolor=[("focus", ACCENTO)])
+        s.configure("TCombobox", padding=(7, 5), fieldbackground="white", background="white", arrowcolor=GRIGIO,
+                    bordercolor=BORDO_CAMPO, lightcolor="white")
+        s.map("TCombobox", fieldbackground=[("readonly", "white")], selectbackground=[("readonly", "white")],
+              selectforeground=[("readonly", INCHIOSTRO)], bordercolor=[("focus", ACCENTO)])
+        s.configure("Freccia.TButton", padding=(4, 3), background="white", bordercolor=BORDO_CAMPO, lightcolor="white",
+                    darkcolor=BORDO_CAMPO, arrowcolor=GRIGIO, foreground=GRIGIO)
+        s.map("Freccia.TButton", background=[("active", TESTA_TAB)])
+        s.configure("TButton", padding=(12, 6), background="white", bordercolor=BORDO_CAMPO, lightcolor="white",
+                    darkcolor=BORDO_CAMPO)
+        s.map("TButton", background=[("active", TESTA_TAB)])
+        s.configure("Primario.TButton", font=(FONT, 10, "bold"), padding=(16, 8), background=ACCENTO,
+                    foreground="white", bordercolor=ACCENTO, lightcolor=ACCENTO, darkcolor=ACCENTO)
+        s.map("Primario.TButton", background=[("active", ACCENTO_SCURO), ("disabled", "#9DBBAA")])
+        s.configure("Piccolo.TButton", padding=(8, 4))
+        s.configure("TScrollbar", background="#E4E7E1", bordercolor=FONDO, arrowcolor=GRIGIO, troughcolor="white")
+        s.configure("Vertical.TScrollbar", gripcount=0)
+        s.configure("TPanedwindow", background=FONDO)
+        s.configure("Sash", sashthickness=10, background=FONDO, gripcount=0)
+        # stili usati dalle finestre secondarie
         s.configure("Card.TFrame", background="white")
         s.configure("Card.TLabel", background="white")
         s.configure("Campo.TLabel", background="white", foreground=GRIGIO, font=(FONT, 9))
         s.configure("Titolo.TLabel", background="white", font=(FONT, 14, "bold"))
+        s.configure("Testata.TButton", font=(FONT, 10, "bold"), padding=(12, 6))
+        s.configure("TCheckbutton", background="white")
+
+    @staticmethod
+    def _pallino(colore: str, d: int = 10) -> tk.PhotoImage:
+        """Piccolo cerchio colorato (stato del DDT nell'elenco)."""
+        img = tk.PhotoImage(width=d + 4, height=d)
+        r = d / 2
+        for y in range(d):
+            riga = []
+            for x in range(d + 4):
+                dist = ((x - r + 0.5) ** 2 + (y - r + 0.5) ** 2) ** 0.5
+                riga.append(colore if dist <= r - 0.3 and x < d else "")
+            for x, c in enumerate(riga):
+                if c:
+                    img.put(c, (x, y))
+        return img
+
+    def _bottone(self, padre, testo, comando, tipo="scuro"):
+        """Pulsanti piatti della nuova grafica. tipo: scuro (testata), primario, secondario, link, segmento."""
+        stili = {
+            "scuro": dict(bg=SCURO, fg="white", activebackground="#24302A", activeforeground="white",
+                          highlightbackground="#3B4A42"),
+            "primario": dict(bg=ACCENTO, fg="white", activebackground=ACCENTO_SCURO, activeforeground="white",
+                             highlightbackground=ACCENTO),
+            "secondario": dict(bg="white", fg=INCHIOSTRO, activebackground=TESTA_TAB, activeforeground=INCHIOSTRO,
+                               highlightbackground=BORDO_CAMPO),
+            "link": dict(bg="white", fg=ACCENTO, activebackground="white", activeforeground=ACCENTO_SCURO,
+                         highlightbackground="white"),
+        }[tipo]
+        b = tk.Button(padre, text=testo, command=comando, relief="flat", bd=0, cursor="hand2", padx=14, pady=6,
+                      highlightthickness=1, highlightcolor=stili["highlightbackground"],
+                      font=(FONT, 10, "bold" if tipo in ("primario", "link") else "normal"), **stili)
+        return b
 
     def _costruisci(self):
-        top = tk.Frame(self, bg=BLU, padx=18, pady=12)
+        self.img_da = self._pallino(AMBRA)
+        self.img_ok = self._pallino(VERDE_OK)
+
+        # ---- testata scura: titolo, contatori, comandi
+        top = tk.Frame(self, bg=SCURO, padx=20, pady=12)
         top.pack(fill="x")
-        tk.Label(top, text="Archivio DDT", bg=BLU, fg="white", font=(FONT, 20, "bold")).pack(side="left")
-        self.lbl_da_associare = tk.Label(top, text="", bg=BLU, fg="white", font=(FONT, 11))
-        self.lbl_da_associare.pack(side="left", padx=18)
-        for testo, cmd in [("Impostazioni", self.apri_impostazioni), ("Fornitori e trasportatori", self.apri_elenchi),
-                           ("Esporta Excel del mese", self.esporta), ("Controlla ora", self.ciclo_manuale)]:
-            ttk.Button(top, text=testo, style="Testata.TButton", command=cmd).pack(side="right", padx=4)
+        tk.Label(top, text="DDT", bg=ACCENTO, fg="white", font=(FONT, 10, "bold"), width=4, height=2).pack(side="left")
+        tit = tk.Frame(top, bg=SCURO)
+        tit.pack(side="left", padx=(12, 22))
+        tk.Label(tit, text="Archivio DDT", bg=SCURO, fg="white", font=(FONT, 15, "bold")).pack(anchor="w")
+        self.lbl_sotto = tk.Label(tit, text="Scanner DDT", bg=SCURO, fg="#A9B8B0", font=(FONT, 9))
+        self.lbl_sotto.pack(anchor="w")
+        p1 = tk.Frame(top, bg="#24302A", padx=12, pady=6)
+        p1.pack(side="left")
+        self.lbl_num_mese = tk.Label(p1, text="0", bg="#24302A", fg="white", font=(FONT, 12, "bold"))
+        self.lbl_num_mese.pack(side="left")
+        self.lbl_txt_mese = tk.Label(p1, text="DDT", bg="#24302A", fg="#C3CEC8", font=(FONT, 10))
+        self.lbl_txt_mese.pack(side="left", padx=(6, 0))
+        p2 = tk.Frame(top, bg="#3A2E17", padx=12, pady=6, cursor="hand2")
+        p2.pack(side="left", padx=8)
+        tk.Label(p2, text="●", bg="#3A2E17", fg="#F2A93B", font=(FONT, 9)).pack(side="left")
+        self.lbl_da_associare = tk.Label(p2, text="0", bg="#3A2E17", fg="#F7C46C", font=(FONT, 12, "bold"))
+        self.lbl_da_associare.pack(side="left", padx=(6, 0))
+        self.lbl_txt_da = tk.Label(p2, text="da associare", bg="#3A2E17", fg="#F1DDB5", font=(FONT, 10))
+        self.lbl_txt_da.pack(side="left", padx=(6, 0))
+        for w in (p2, *p2.winfo_children()):  # clic sul contatore = mostra solo i da associare
+            w.bind("<Button-1>", lambda e: self.imposta_stato_filtro("da"))
+        b = self._bottone(top, "⚙", self.apri_impostazioni)
+        b.configure(font=(FONT, 12), padx=10)
+        b.pack(side="right")
+        self._bottone(top, "⤓  Esporta Excel del mese", self.esporta, "primario").pack(side="right", padx=8)
+        self._bottone(top, "Fornitori e trasportatori", self.apri_elenchi).pack(side="right")
+        self._bottone(top, "⟳  Controlla ora", self.ciclo_manuale).pack(side="right", padx=8)
 
-        filtri = tk.Frame(self, bg=CARTA, padx=16, pady=10)
+        # ---- filtri su una riga (griglia: se la finestra è stretta i campi si restringono, non spariscono)
+        filtri = tk.Frame(self, bg="white", padx=20, pady=11)
         filtri.pack(fill="x")
-        ttk.Label(filtri, text="Mese").pack(side="left")
-        self.cb_mese = ttk.Combobox(filtri, state="readonly", width=12)
-        self.cb_mese.pack(side="left", padx=(6, 16))
-        self.cb_mese.bind("<<ComboboxSelected>>", lambda e: self.ricarica())
-        self.var_da_assoc = tk.BooleanVar(value=False)
-        ttk.Checkbutton(filtri, text="Solo da associare", variable=self.var_da_assoc,
-                        command=self.ricarica).pack(side="left", padx=(0, 16))
-        ttk.Label(filtri, text="Cerca").pack(side="left")
-        self.var_cerca = tk.StringVar()
-        ttk.Entry(filtri, textvariable=self.var_cerca, width=24).pack(side="left", padx=6)
-        self.var_cerca.trace_add("write", lambda *a: self.ricarica())
-        self.lbl_conteggio = ttk.Label(filtri, text="", foreground=GRIGIO)
-        self.lbl_conteggio.pack(side="left", padx=12)
+        tk.Frame(self, bg=BORDO, height=1).pack(fill="x")
 
-        # barra di stato (prima del corpo, così resta sempre visibile)
-        self.barra = tk.Frame(self, bg="white", padx=16, pady=6)
+        def etich(t, col):
+            tk.Label(filtri, text=t, bg="white", fg=GRIGIO, font=(FONT, 10)).grid(row=0, column=col, padx=(0, 6))
+
+        etich("Mese", 0)
+        self.cb_mese = ttk.Combobox(filtri, state="readonly", width=13)
+        self.cb_mese.grid(row=0, column=1, sticky="ew", padx=(0, 16))
+        self.cb_mese.bind("<<ComboboxSelected>>", lambda e: self.ricarica())
+        self._mesi: dict[str, str] = {"Tutti i mesi": ""}
+        etich("Fornitore", 2)
+        self.flt_forn = CampoCerca(filtri, al_cambio=self.ricarica, al_invio=self.ricarica, larghezza=12,
+                                   segnaposto="Tutti · scrivi per cercare")
+        self.flt_forn.grid(row=0, column=3, sticky="ew", padx=(0, 16))
+        etich("Trasportatore", 4)
+        self.flt_trasp = CampoCerca(filtri, al_cambio=self.ricarica, al_invio=self.ricarica, larghezza=8,
+                                    segnaposto="Tutti")
+        self.flt_trasp.grid(row=0, column=5, sticky="ew", padx=(0, 16))
+        seg = tk.Frame(filtri, bg=BORDO_CAMPO, padx=1, pady=1)
+        seg.grid(row=0, column=6, padx=(0, 16))
+        self.filtro_stato = "tutti"
+        self.seg_stato: dict[str, tk.Button] = {}
+        for i, (chiave, testo) in enumerate([("tutti", "Tutti"), ("da", "Da associare"), ("assoc", "Associati")]):
+            bt = tk.Button(seg, text=testo, relief="flat", bd=0, padx=12, pady=5, cursor="hand2", font=(FONT, 10),
+                           command=lambda c=chiave: self.imposta_stato_filtro(c))
+            bt.pack(side="left", padx=(0 if i == 0 else 1, 0))
+            self.seg_stato[chiave] = bt
+        self._colora_segmenti()
+        self.var_cerca = tk.StringVar()
+        self.e_cerca = ttk.Entry(filtri, textvariable=self.var_cerca, width=12)
+        self.e_cerca.grid(row=0, column=7, sticky="ew")
+        self._bottone(filtri, "Azzera filtri", self.azzera_filtri, "link").grid(row=0, column=8, padx=(8, 0))
+        for col, peso in ((3, 3), (5, 2), (7, 3)):
+            filtri.columnconfigure(col, weight=peso)
+        aiuto = tk.Label(self.e_cerca, text="Cerca ID, N. DDT, note…  (Ctrl+F)", fg="#8A958E", bg="white",
+                         font=(FONT, 10), cursor="xterm")
+        aiuto.bind("<Button-1>", lambda e: self.e_cerca.focus_set())
+
+        def aiuto_cerca(*a):
+            if self.var_cerca.get() or self.focus_get() == self.e_cerca:
+                aiuto.place_forget()
+            else:
+                aiuto.place(x=6, rely=0.5, anchor="w")
+
+        self.e_cerca.bind("<FocusIn>", aiuto_cerca)
+        self.e_cerca.bind("<FocusOut>", aiuto_cerca)
+        self.var_cerca.trace_add("write", aiuto_cerca)
+        self.after(50, aiuto_cerca)
+        self.var_cerca.trace_add("write", lambda *a: self.ricarica())
+        self.bind_all("<Control-f>", lambda e: (self.e_cerca.focus_set(), self.e_cerca.select_range(0, "end")))
+
+        # ---- barra di stato (prima del corpo, così resta sempre visibile)
+        self.barra = tk.Frame(self, bg="white", padx=20, pady=6)
         self.barra.pack(fill="x", side="bottom")
+        tk.Frame(self, bg=BORDO, height=1).pack(fill="x", side="bottom")
+        self.lbl_pallino = tk.Label(self.barra, text="●", bg="white", fg=VERDE_OK, font=(FONT, 9))
+        self.lbl_pallino.pack(side="left")
         self.lbl_stato = tk.Label(self.barra, text="", bg="white", fg=GRIGIO, font=(FONT, 9), anchor="w")
-        self.lbl_stato.pack(side="left", fill="x", expand=True)
-        self.btn_dettagli = ttk.Button(self.barra, text="Dettagli errori", command=self.mostra_errori)
-        ttk.Button(self.barra, text="Aggiorna programma", command=lambda: self.controlla_aggiornamento(True)).pack(side="right")
+        self.lbl_stato.pack(side="left", padx=(4, 18))
+        self.lbl_percorsi = tk.Label(self.barra, text="", bg="white", fg=GRIGIO, font=(FONT, 9), anchor="w")
+        self.lbl_percorsi.pack(side="left", fill="x", expand=True)
+        agg = self._bottone(self.barra, "Verifica aggiornamenti", lambda: self.controlla_aggiornamento(True), "link")
+        agg.configure(font=(FONT, 9, "bold"), pady=0, padx=4)
+        agg.pack(side="right")
         tk.Label(self.barra, text=f"Versione {VERSIONE}", bg="white", fg=GRIGIO, font=(FONT, 9)).pack(side="right", padx=8)
-        self.btn_nuova = tk.Button(self.barra, text="", bg=VERDE, fg="white", relief="flat", padx=10,
+        self.btn_dettagli = ttk.Button(self.barra, text="Dettagli errori", style="Piccolo.TButton",
+                                       command=self.mostra_errori)
+        self.btn_nuova = tk.Button(self.barra, text="", bg=ACCENTO, fg="white", relief="flat", padx=10, bd=0,
+                                   activebackground=ACCENTO_SCURO, activeforeground="white",
                                    font=(FONT, 9, "bold"), cursor="hand2", command=lambda: self.controlla_aggiornamento(True))
 
+        # ---- corpo: a sinistra elenco + scheda, a destra anteprima
         self.corpo = ttk.PanedWindow(self, orient="horizontal")
-        self.corpo.pack(fill="both", expand=True, padx=16, pady=(0, 8))
+        self.corpo.pack(fill="both", expand=True, padx=20, pady=14)
 
-        # ---- elenco a sinistra
-        sx = ttk.Frame(self.corpo, style="Card.TFrame", padding=12)
-        elenco = ttk.Frame(sx, style="Card.TFrame")
-        colonne = ("data", "id", "ddt", "fornitore", "netto", "stato")
-        self.tree = ttk.Treeview(elenco, columns=colonne, show="headings", selectmode="browse")
-        for c, t, w, al in [("data", "Data", 96, "w"), ("id", "ID ticket", 72, "w"), ("ddt", "N. DDT", 70, "w"),
-                            ("fornitore", "Fornitore", 140, "w"), ("netto", "Netto kg", 76, "e"), ("stato", "Stato", 104, "w")]:
-            self.tree.heading(c, text=t)
-            self.tree.column(c, width=w, minwidth=50, anchor=al, stretch=(c == "fornitore"))
-        self.tree.tag_configure("da", foreground=ROSSO)
-        sb = ttk.Scrollbar(elenco, orient="vertical", command=self.tree.yview)
-        self.tree.configure(yscrollcommand=sb.set)
-        self.tree.pack(side="left", fill="both", expand=True)
-        sb.pack(side="right", fill="y")
-        self.tree.bind("<<TreeviewSelect>>", lambda e: self.seleziona())
-        self.tree.bind("<Double-1>", lambda e: self.apri_pdf())
+        def carta(padre):
+            return tk.Frame(padre, bg="white", highlightthickness=1, highlightbackground=BORDO)
 
-        # ---- anteprima grande e scheda a destra
-        dx = ttk.Frame(self.corpo, style="Card.TFrame", padding=12)
+        sx = tk.Frame(self.corpo, bg=FONDO)
 
-        testa = ttk.Frame(dx, style="Card.TFrame")
+        # scheda del DDT (in basso, impacchettata prima così l'elenco prende lo spazio che resta)
+        scheda = carta(sx)
+        scheda.pack(side="bottom", fill="x", pady=(14, 0))
+        sc = tk.Frame(scheda, bg="white", padx=18, pady=14)
+        sc.pack(fill="both", expand=True)
+        testa = tk.Frame(sc, bg="white")
         testa.pack(fill="x")
-        self.lbl_nome = ttk.Label(testa, text="Seleziona un DDT", style="Titolo.TLabel")
+        self.badge_stato = tk.Label(testa, text="", bg="white", font=(FONT, 9, "bold"), padx=8, pady=2)
+        self.badge_stato.pack(side="right")
+        self.badge_invio = tk.Label(testa, text="", bg="white", font=(FONT, 9, "bold"), padx=8, pady=2)
+        self.badge_invio.pack(side="right", padx=6)
+        self.lbl_nome = tk.Label(testa, text="Seleziona un DDT", bg="white", fg=INCHIOSTRO, font=(FONT, 13, "bold"))
         self.lbl_nome.pack(side="left")
-        self.lbl_info = ttk.Label(testa, text="", style="Card.TLabel", foreground=GRIGIO)
-        self.lbl_info.pack(side="left", padx=12)
+        self.lbl_info = tk.Label(sc, text="", bg="white", fg=GRIGIO, font=(FONT, 9), anchor="w")
+        self.lbl_info.pack(fill="x")
 
-        # pulsanti e campi in basso (impacchettati prima: l'anteprima prende tutto lo spazio che resta)
-        bott = ttk.Frame(sx, style="Card.TFrame")
-        bott.pack(side="bottom", fill="x", pady=(8, 0))
-        ttk.Button(bott, text="Salva e vai al prossimo da associare", style="Primario.TButton",
-                   command=lambda: self.salva(prossimo=True)).pack(side="right")
-        ttk.Button(bott, text="Salva", command=self.salva).pack(side="right", padx=8)
-        self.lbl_errore = ttk.Label(bott, text="", style="Card.TLabel", foreground=ROSSO)
-        self.lbl_errore.pack(side="left")
-
-        form = ttk.Frame(sx, style="Card.TFrame")
-        form.pack(side="bottom", fill="x", pady=(8, 0))
-        for c in (1, 3):
-            form.columnconfigure(c, weight=1)
         self.var_id, self.var_data, self.var_netto, self.var_numddt, self.var_note = (tk.StringVar() for _ in range(5))
+        g1 = tk.Frame(sc, bg="white")
+        g1.pack(fill="x", pady=(12, 0))
 
-        def campo(riga, col, testo, var, larghezza=14):
-            ttk.Label(form, text=testo, style="Campo.TLabel").grid(row=riga, column=col, sticky="w", padx=(0 if col == 0 else 14, 6), pady=3)
-            e = ttk.Entry(form, textvariable=var, width=larghezza)
-            e.grid(row=riga, column=col + 1, sticky="ew", pady=3)
+        def campo(padre, col, testo, var, giustifica="left"):
+            padre.columnconfigure(col, weight=1, uniform="c")
+            tk.Label(padre, text=testo, bg="white", fg=GRIGIO, font=(FONT, 9)).grid(
+                row=0, column=col, sticky="w", padx=(0 if col == 0 else 12, 0))
+            e = ttk.Entry(padre, textvariable=var, justify=giustifica)
+            e.grid(row=1, column=col, sticky="ew", padx=(0 if col == 0 else 12, 0), pady=(4, 0))
             e.bind("<Return>", lambda ev: self.salva(prossimo=True))
             return e
 
-        self.e_id = campo(0, 0, "ID ticket", self.var_id)
-        campo(0, 2, "Data (gg/mm/aaaa)", self.var_data)
-        campo(1, 0, "Peso netto (kg)", self.var_netto)
-        campo(1, 2, "N. DDT", self.var_numddt)
-        ttk.Label(form, text="Fornitore (ID – nome)", style="Campo.TLabel").grid(row=2, column=0, sticky="w", pady=3)
-        self.cb_forn = ttk.Combobox(form)
-        self.cb_forn.grid(row=2, column=1, columnspan=3, sticky="ew", pady=3)
-        ttk.Label(form, text="Trasportatore", style="Campo.TLabel").grid(row=3, column=0, sticky="w", pady=3)
-        self.cb_trasp = ttk.Combobox(form)
-        self.cb_trasp.grid(row=3, column=1, columnspan=3, sticky="ew", pady=3)
-        ttk.Label(form, text="Note", style="Campo.TLabel").grid(row=4, column=0, sticky="w", pady=3)
-        e = ttk.Entry(form, textvariable=self.var_note)
-        e.grid(row=4, column=1, columnspan=3, sticky="ew", pady=3)
-        for w in (self.cb_forn, self.cb_trasp, e):
-            w.bind("<Return>", lambda ev: self.salva(prossimo=True))
+        self.e_id = campo(g1, 0, "ID ticket", self.var_id)
+        campo(g1, 1, "Data ticket", self.var_data)
+        campo(g1, 2, "Peso netto (kg)", self.var_netto, "right")
+        campo(g1, 3, "N. DDT", self.var_numddt)
 
-        # l'elenco prende lo spazio che resta sopra i campi
+        g2 = tk.Frame(sc, bg="white")
+        g2.pack(fill="x", pady=(12, 0))
+        for col, testo in ((0, "Fornitore (ID – nome – biomassa)"), (1, "Trasportatore")):
+            g2.columnconfigure(col, weight=1, uniform="c")
+            tk.Label(g2, text=testo, bg="white", fg=GRIGIO, font=(FONT, 9)).grid(
+                row=0, column=col, sticky="w", padx=(0 if col == 0 else 12, 0))
+        self.cb_forn = CampoCerca(g2, al_invio=lambda: self.salva(prossimo=True), larghezza=10,
+                                  segnaposto="Scrivi ID o nome…")
+        self.cb_forn.grid(row=1, column=0, sticky="ew", pady=(4, 0))
+        self.cb_trasp = CampoCerca(g2, al_invio=lambda: self.salva(prossimo=True), larghezza=10,
+                                   segnaposto="Scrivi ID o nome…")
+        self.cb_trasp.grid(row=1, column=1, sticky="ew", padx=(12, 0), pady=(4, 0))
+
+        rn = tk.Frame(sc, bg="white")
+        rn.pack(fill="x", pady=(12, 0))
+        tk.Label(rn, text="Note", bg="white", fg=GRIGIO, font=(FONT, 9)).pack(side="left")
+        self.lbl_suggerimento = tk.Label(rn, text="Invio = salva e passa al prossimo", bg="white", fg=GRIGIO,
+                                         font=(FONT, 9))
+        self.lbl_suggerimento.pack(side="right")
+        e = ttk.Entry(sc, textvariable=self.var_note)
+        e.pack(fill="x", pady=(4, 0))
+        e.bind("<Return>", lambda ev: self.salva(prossimo=True))
+
+        bott = tk.Frame(sc, bg="white")
+        bott.pack(fill="x", pady=(14, 0))
+        ttk.Button(bott, text="Salva e vai al prossimo da associare", style="Primario.TButton",
+                   command=lambda: self.salva(prossimo=True)).pack(side="right")
+        ttk.Button(bott, text="Salva", command=self.salva).pack(side="right", padx=8)
+        self.lbl_errore = tk.Label(bott, text="", bg="white", fg=ROSSO, font=(FONT, 9, "bold"), anchor="w")
+        self.lbl_errore.pack(side="left", fill="x", expand=True)
+
+        # elenco dei DDT, raggruppato per giorno
+        elenco = carta(sx)
         elenco.pack(fill="both", expand=True)
+        self.lbl_conteggio = tk.Label(elenco, text="", bg="white", fg=GRIGIO, font=(FONT, 9), anchor="w",
+                                      padx=12, pady=6)
+        self.lbl_conteggio.pack(fill="x")
+        colonne = ("id", "ddt", "fornitore", "netto", "stato")
+        self.tree = ttk.Treeview(elenco, columns=colonne, show="tree headings", selectmode="browse")
+        self.tree.heading("#0", text="Data", anchor="w")
+        self.tree.column("#0", width=124, minwidth=110, stretch=False)
+        for c, t, w, al in [("id", "ID ticket", 72, "w"), ("ddt", "N. DDT", 66, "w"),
+                            ("fornitore", "Fornitore", 160, "w"), ("netto", "Netto kg", 74, "e"),
+                            ("stato", "Stato", 114, "w")]:
+            self.tree.heading(c, text=t, anchor=al)
+            self.tree.column(c, width=w, minwidth=50, anchor=al, stretch=(c == "fornitore"))
+        self.tree.tag_configure("gruppo", background=FONDO, foreground="#3B4640", font=(FONT, 9, "bold"))
+        self.tree.tag_configure("riepilogo", foreground=GRIGIO)
+        self.tree.tag_configure("pari", background="white")
+        sb = ttk.Scrollbar(elenco, orient="vertical", command=self.tree.yview)
+        self.tree.configure(yscrollcommand=sb.set)
+        sb.pack(side="right", fill="y")
+        self.tree.pack(side="left", fill="both", expand=True)
+        self.tree.bind("<<TreeviewSelect>>", lambda e: self.seleziona())
+        self.tree.bind("<Double-1>", lambda e: self.apri_pdf())
 
-        # barra dell'anteprima: pagine e zoom
-        nav = ttk.Frame(dx, style="Card.TFrame")
-        nav.pack(side="bottom", fill="x", pady=(6, 0))
-        ttk.Button(nav, text="◀", width=3, style="Piccolo.TButton", command=lambda: self.cambia_pagina(-1)).pack(side="left")
-        self.lbl_pagina = ttk.Label(nav, text="", style="Card.TLabel")
-        self.lbl_pagina.pack(side="left", padx=6)
-        ttk.Button(nav, text="▶", width=3, style="Piccolo.TButton", command=lambda: self.cambia_pagina(1)).pack(side="left")
-        ttk.Button(nav, text="Apri PDF", command=self.apri_pdf).pack(side="right")
-        ttk.Button(nav, text="+", width=3, style="Piccolo.TButton", command=lambda: self.zoom_di(1.25)).pack(side="right", padx=(2, 12))
-        self.lbl_zoom = ttk.Label(nav, text="", style="Card.TLabel", width=6, anchor="center")
+        # ---- anteprima a destra
+        dx = carta(self.corpo)
+        barra_pv = tk.Frame(dx, bg="white", padx=14, pady=9)
+        barra_pv.pack(fill="x")
+        tk.Frame(dx, bg=BORDO, height=1).pack(fill="x")
+        ttk.Button(barra_pv, text="Apri PDF", command=self.apri_pdf).pack(side="right")
+        ttk.Button(barra_pv, text="+", width=3, style="Piccolo.TButton",
+                   command=lambda: self.zoom_di(1.25)).pack(side="right", padx=(2, 12))
+        self.lbl_zoom = tk.Label(barra_pv, text="", bg="white", fg=INCHIOSTRO, width=6, font=(FONT, 10))
         self.lbl_zoom.pack(side="right")
-        ttk.Button(nav, text="−", width=3, style="Piccolo.TButton", command=lambda: self.zoom_di(0.8)).pack(side="right", padx=2)
-        ttk.Button(nav, text="Intera", style="Piccolo.TButton", command=lambda: self.imposta_zoom("pagina")).pack(side="right", padx=2)
-        ttk.Button(nav, text="Larghezza", style="Piccolo.TButton", command=lambda: self.imposta_zoom("larghezza")).pack(side="right", padx=2)
+        ttk.Button(barra_pv, text="−", width=3, style="Piccolo.TButton",
+                   command=lambda: self.zoom_di(0.8)).pack(side="right", padx=2)
+        segz = tk.Frame(barra_pv, bg=BORDO_CAMPO, padx=1, pady=1)
+        segz.pack(side="right", padx=(0, 10))
+        self.seg_zoom: dict[str, tk.Button] = {}
+        for i, (modo, testo) in enumerate([("larghezza", "Larghezza"), ("pagina", "Intera")]):
+            bt = tk.Button(segz, text=testo, relief="flat", bd=0, padx=10, pady=3, cursor="hand2", font=(FONT, 10),
+                           command=lambda m=modo: self.imposta_zoom(m))
+            bt.pack(side="left", padx=(0 if i == 0 else 1, 0))
+            self.seg_zoom[modo] = bt
+        tk.Label(barra_pv, text="Anteprima", bg="white", fg=INCHIOSTRO, font=(FONT, 10, "bold")).pack(side="left")
+        self.lbl_pagina = tk.Label(barra_pv, text="", bg="white", fg=GRIGIO, font=(FONT, 10))
+        self.lbl_pagina.pack(side="left", padx=(6, 0))
 
-        pv = ttk.Frame(dx, style="Card.TFrame")
-        pv.pack(fill="both", expand=True, pady=(6, 0))
-        pv.rowconfigure(0, weight=1)
-        pv.columnconfigure(0, weight=1)
-        self.canvas = tk.Canvas(pv, bg="#D9DDEB", highlightthickness=0)
+        pv = tk.Frame(dx, bg="white")
+        pv.pack(fill="both", expand=True)
+        # miniature delle pagine (1 · DDT, 2 · Ticket…)
+        self.miniature = tk.Canvas(pv, bg=TESTA_TAB, width=108, highlightthickness=0)
+        self.miniature.pack(side="left", fill="y")
+        tk.Frame(pv, bg=BORDO, width=1).pack(side="left", fill="y")
+        self.miniature.bind("<MouseWheel>", lambda e: self.miniature.yview_scroll(int(-e.delta / 120), "units"))
+        self._img_mini: list = []
+        area = tk.Frame(pv, bg="white")
+        area.pack(side="left", fill="both", expand=True)
+        area.rowconfigure(0, weight=1)
+        area.columnconfigure(0, weight=1)
+        self.canvas = tk.Canvas(area, bg="#E4E7E1", highlightthickness=0)
         self.canvas.grid(row=0, column=0, sticky="nsew")
-        vs = ttk.Scrollbar(pv, orient="vertical", command=self.canvas.yview)
+        vs = ttk.Scrollbar(area, orient="vertical", command=self.canvas.yview)
         vs.grid(row=0, column=1, sticky="ns")
-        hs = ttk.Scrollbar(pv, orient="horizontal", command=self.canvas.xview)
+        hs = ttk.Scrollbar(area, orient="horizontal", command=self.canvas.xview)
         hs.grid(row=1, column=0, sticky="ew")
         self.canvas.configure(yscrollcommand=vs.set, xscrollcommand=hs.set)
         self.canvas.bind("<Configure>", lambda e: self._ridisegna_presto())
         self.canvas.bind("<MouseWheel>", self._rotellina)                       # Windows
         self.canvas.bind("<Button-4>", lambda e: self.canvas.yview_scroll(-3, "units"))
         self.canvas.bind("<Button-5>", lambda e: self.canvas.yview_scroll(3, "units"))
-        self.canvas.bind("<ButtonPress-1>", lambda e: self.canvas.scan_mark(e.x, e.y))
+        self.canvas.bind("<ButtonPress-1>", lambda e: (self.canvas.focus_set(), self.canvas.scan_mark(e.x, e.y)))
         self.canvas.bind("<B1-Motion>", lambda e: self.canvas.scan_dragto(e.x, e.y, gain=1))
+        self.canvas.bind("<Prior>", lambda e: self.cambia_pagina(-1))   # Pag ↑
+        self.canvas.bind("<Next>", lambda e: self.cambia_pagina(1))     # Pag ↓
+        self._colora_zoom()
 
-        # a sinistra elenco e campi, a destra l'anteprima a tutta altezza
         self.corpo.add(sx, weight=2)
         self.corpo.add(dx, weight=3)
+
+    def _colora_segmenti(self):
+        for chiave, bt in self.seg_stato.items():
+            attivo = chiave == self.filtro_stato
+            bt.configure(bg=ACCENTO_CHIARO if attivo else "white", fg=ACCENTO_SCURO if attivo else "#3B4640",
+                         activebackground=ACCENTO_CHIARO if attivo else TESTA_TAB,
+                         font=(FONT, 10, "bold" if attivo else "normal"))
+
+    def _colora_zoom(self):
+        for modo, bt in self.seg_zoom.items():
+            attivo = modo == self.zoom_modo
+            bt.configure(bg=ACCENTO_CHIARO if attivo else "white", fg=ACCENTO_SCURO if attivo else "#3B4640",
+                         activebackground=ACCENTO_CHIARO if attivo else TESTA_TAB,
+                         font=(FONT, 10, "bold" if attivo else "normal"))
+
+    def imposta_stato_filtro(self, chiave: str):
+        self.filtro_stato = chiave
+        self._colora_segmenti()
+        self.ricarica()
 
     # ------------------------------------------------------------ avvio
     def _avvio(self):
         try:  # all'apertura l'anteprima (a destra) occupa circa il 58% della larghezza
-            self.corpo.sashpos(0, int(self.corpo.winfo_width() * 0.42))
+            self.corpo.sashpos(0, int(self.corpo.winfo_width() * 0.45))
         except tk.TclError:
             pass
         if not self.imp.pronte():
@@ -409,15 +794,19 @@ class App(tk.Tk):
         self.aggiorna_elenchi()
         self.aggiorna_mesi()
         self.ricarica()
+        self.aggiorna_percorsi()
 
     def aggiorna_mesi(self):
         if not self.archivio:
             return
-        mesi = self.archivio.mesi()
         corrente = self.cb_mese.get()
-        self.cb_mese["values"] = ["Tutti"] + mesi
-        if not corrente or corrente not in self.cb_mese["values"]:
-            self.cb_mese.set("Tutti")  # così un DDT appena arrivato con data di un altro mese si vede sempre
+        self._mesi = {"Tutti i mesi": ""}
+        for m in self.archivio.mesi():
+            anno, mese = m.split("-")
+            self._mesi[f"{MESI_IT[int(mese) - 1].capitalize()} {anno}"] = m
+        self.cb_mese["values"] = list(self._mesi)
+        if not corrente or corrente not in self._mesi:
+            self.cb_mese.set("Tutti i mesi")  # così un DDT appena arrivato con data di un altro mese si vede sempre
 
     def aggiorna_elenchi(self):
         if not self.archivio:
@@ -425,7 +814,29 @@ class App(tk.Tk):
         for tabella, cb in (("fornitori", self.cb_forn), ("trasportatori", self.cb_trasp)):
             righe = self.archivio.elenco(tabella)
             self.voci[tabella] = {etichetta(r): r["id"] for r in righe}
-            cb["values"] = list(self.voci[tabella])
+            cb.imposta_valori(list(self.voci[tabella]))
+        self.flt_forn.imposta_valori(list(self.voci["fornitori"]))
+        self.flt_trasp.imposta_valori(list(self.voci["trasportatori"]))
+
+    def azzera_filtri(self):
+        self.flt_forn.set("")
+        self.flt_trasp.set("")
+        self.filtro_stato = "tutti"
+        self._colora_segmenti()
+        self.cb_mese.set("Tutti i mesi")
+        self.var_cerca.set("")
+        self.ricarica()
+
+    def _ids_filtro(self, tabella: str, campo: CampoCerca):
+        """None = nessun filtro; altrimenti gli id delle voci che corrispondono a quanto scritto
+        (scegliendo una voce dalla tendina si filtra esattamente quella)."""
+        t = campo.get().strip()
+        if not t:
+            return None
+        voci = self.voci.get(tabella, {})
+        if t in voci:
+            return [voci[t]]
+        return [i for etich, i in voci.items() if corrisponde(t, etich)]
 
     def _etichetta_di(self, tabella: str, id_) -> str:
         if not id_ or not self.archivio:
@@ -438,18 +849,39 @@ class App(tk.Tk):
     def ricarica(self, mantieni_id: int | None = None):
         if not self.archivio:
             return
-        mese = self.cb_mese.get()
-        self.righe = self.archivio.ddt(mese="" if mese in ("", "Tutti") else mese,
-                                       solo_da_associare=self.var_da_assoc.get(), cerca=self.var_cerca.get().strip())
+        mese = self._mesi.get(self.cb_mese.get(), "")
+        self.righe = self.archivio.ddt(mese=mese, solo_da_associare=self.filtro_stato == "da",
+                                       cerca=self.var_cerca.get().strip(),
+                                       fornitori_ids=self._ids_filtro("fornitori", self.flt_forn),
+                                       trasportatori_ids=self._ids_filtro("trasportatori", self.flt_trasp))
+        if self.filtro_stato == "assoc":
+            self.righe = [r for r in self.righe if r["stato"] == "Associato"]
         self.tree.delete(*self.tree.get_children())
+        # un gruppo per giorno, con il riepilogo della giornata
+        giorni: dict[str, list[dict]] = {}
         for r in self.righe:
-            forn = f"{r['codice_fornitore']} – {r['fornitore']}" if r["codice_fornitore"] else (r["fornitore"] or "—")
-            self.tree.insert("", "end", iid=str(r["id"]), tags=(() if r["stato"] == "Associato" else ("da",)),
-                             values=(dt.date.fromisoformat(r["data_doc"]).strftime("%d/%m/%Y"), r["progressivo"],
-                                     r["numero_ddt"], forn, migliaia(r["netto_kg"]), r["stato"]))
+            giorni.setdefault(r["data_doc"], []).append(r)
+        for giorno, righe in giorni.items():
+            d = dt.date.fromisoformat(giorno)
+            n_da = sum(1 for r in righe if r["stato"] != "Associato")
+            g = self.tree.insert("", "end", iid=f"g{giorno}", open=True, tags=("gruppo",),
+                                 text=f"{GIORNI_BREVI[d.weekday()]} {d.day} {MESI_IT[d.month - 1][:3]}",
+                                 values=(f"{len(righe)} DDT", "", "", "",
+                                         f"{n_da} da associare" if n_da else "tutti associati"))
+            for r in righe:
+                ok = r["stato"] == "Associato"
+                forn = f"{r['codice_fornitore']} – {r['fornitore']}" if r["codice_fornitore"] else (r["fornitore"] or "—")
+                self.tree.insert(g, "end", iid=str(r["id"]), image=self.img_ok if ok else self.img_da,
+                                 text=" " + d.strftime("%d/%m/%Y"),
+                                 values=(r["progressivo"], r["numero_ddt"], forn, migliaia(r["netto_kg"]), r["stato"]))
         n_da = self.archivio.conta_da_associare()
         self.lbl_conteggio.config(text=f"{len(self.righe)} DDT in elenco · ordinati per data e ID")
-        self.lbl_da_associare.config(text=f"{n_da} da associare" if n_da else "Tutti i DDT sono associati")
+        self.lbl_da_associare.config(text=str(n_da))
+        self.lbl_txt_da.config(text="da associare" if n_da != 1 else "da associare")
+        etich_mese = self.cb_mese.get()
+        n_mese = len(self.archivio.ddt(mese=mese)) if mese else len(self.archivio.ddt())
+        self.lbl_num_mese.config(text=str(n_mese))
+        self.lbl_txt_mese.config(text=f"DDT a {etich_mese.split()[0].lower()}" if mese else "DDT in archivio")
         if mantieni_id and self.tree.exists(str(mantieni_id)):
             self.tree.selection_set(str(mantieni_id))
             self.tree.see(str(mantieni_id))
@@ -460,14 +892,24 @@ class App(tk.Tk):
         if not s:
             return
         nuovo = next((r for r in self.righe if str(r["id"]) == s[0]), None)
-        if not nuovo:
+        if not nuovo:  # riga di un giorno: apre il primo DDT del giorno
+            figli = self.tree.get_children(s[0])
+            if figli:
+                self.tree.selection_set(figli[0])
             return
         cambiato = not self.sel or self.sel["id"] != nuovo["id"]
         self.sel = r = nuovo
         self.lbl_nome.config(text=f"ID {r['progressivo']}")
         self.lbl_info.config(text=f"{r['nome_file']} · scansionato il "
-                                  f"{dt.date.fromisoformat(r['data']).strftime('%d/%m/%Y')} alle {r['ora']} · "
-                                  f"{'inviato' if r['inviato'] else 'in attesa di invio'}")
+                                  f"{dt.date.fromisoformat(r['data']).strftime('%d/%m/%Y')} alle {r['ora']}")
+        if r["inviato"]:
+            self.badge_invio.config(text="Inviato", bg=ACCENTO_CHIARO, fg=ACCENTO_SCURO)
+        else:
+            self.badge_invio.config(text="In attesa di invio", bg="#EEF0EC", fg=GRIGIO)
+        if r["stato"] == "Associato":
+            self.badge_stato.config(text="Associato", bg=ACCENTO_CHIARO, fg=ACCENTO_SCURO)
+        else:
+            self.badge_stato.config(text="Da associare", bg=AMBRA_CHIARO, fg=AMBRA_TESTO)
         self.var_id.set(r["progressivo"] or "")
         self.var_data.set(dt.date.fromisoformat(r["data_ticket"]).strftime("%d/%m/%Y") if r["data_ticket"] else "")
         self.var_netto.set("" if r["netto_kg"] is None else str(r["netto_kg"]))
@@ -479,6 +921,7 @@ class App(tk.Tk):
         if cambiato:
             self.pagina = 0
             self.disegna_anteprima(in_cima=True)
+            self.disegna_miniature()
 
     # --------------------------------------------------------- anteprima
     def _apri_doc(self):
@@ -523,7 +966,8 @@ class App(tk.Tk):
             if in_cima:
                 self.canvas.yview_moveto(0)
                 self.canvas.xview_moveto(0)
-            self.lbl_pagina.config(text=f"Pagina {self.pagina + 1} di {doc.page_count}")
+            self.lbl_pagina.config(text=f"· pag. {self.pagina + 1} di {doc.page_count}")
+            self._evidenzia_miniatura()
             self.lbl_zoom.config(text=f"{round(self.zoom * 100)}%")
         except Exception as e:
             self.canvas.create_text(cw // 2, ch // 2, text=f"Anteprima non disponibile\n{e}", fill=ROSSO, width=cw - 40)
@@ -531,12 +975,58 @@ class App(tk.Tk):
 
     def imposta_zoom(self, modo: str):
         self.zoom_modo = modo
+        self._colora_zoom()
         self.disegna_anteprima()
 
     def zoom_di(self, fattore: float):
         self.zoom_modo = "libero"
+        self._colora_zoom()
         self.zoom *= fattore
         self.disegna_anteprima()
+
+    def disegna_miniature(self):
+        """Colonna di miniature a sinistra dell'anteprima: un clic porta a quella pagina."""
+        c = self.miniature
+        c.delete("all")
+        self._img_mini = []
+        if not self.sel or not self.archivio:
+            return
+        try:
+            import pymupdf
+            doc = self._apri_doc()
+        except Exception:
+            return
+        n = doc.page_count
+        y = 14
+        for i in range(n):
+            pg = doc[i]
+            z = 72 / pg.rect.width
+            pix = pg.get_pixmap(matrix=pymupdf.Matrix(z, z))
+            img = tk.PhotoImage(data=base64.b64encode(pix.tobytes("png")))
+            self._img_mini.append(img)
+            x0 = (108 - pix.width) // 2
+            c.create_rectangle(x0 - 3, y - 3, x0 + pix.width + 2, y + pix.height + 2, outline=BORDO_CAMPO,
+                               width=1, tags=(f"p{i}", f"bordo{i}"))
+            c.create_image(x0, y, image=img, anchor="nw", tags=(f"p{i}",))
+            nome = ("DDT" if i == 0 else "Ticket") if n == 2 else ("Documento" if n == 1 else f"Pagina {i + 1}")
+            c.create_text(54, y + pix.height + 14, text=f"{i + 1} · {nome}", fill=GRIGIO, font=(FONT, 9),
+                          tags=(f"p{i}", f"testo{i}"))
+            c.tag_bind(f"p{i}", "<Button-1>", lambda e, i=i: self.vai_pagina(i))
+            y += pix.height + 36
+        c.configure(scrollregion=(0, 0, 108, y))
+        c.yview_moveto(0)
+        self._evidenzia_miniatura()
+
+    def _evidenzia_miniatura(self):
+        for i in range(len(self._img_mini)):
+            attiva = i == self.pagina
+            self.miniature.itemconfigure(f"bordo{i}", outline=ACCENTO if attiva else BORDO_CAMPO, width=2 if attiva else 1)
+            self.miniature.itemconfigure(f"testo{i}", fill=ACCENTO_SCURO if attiva else GRIGIO,
+                                         font=(FONT, 9, "bold" if attiva else "normal"))
+
+    def vai_pagina(self, i: int):
+        self.pagina = i
+        self.disegna_anteprima(in_cima=True)
 
     def _rotellina(self, e):
         if e.state & 0x0004:  # Ctrl + rotellina = zoom
@@ -579,18 +1069,18 @@ class App(tk.Tk):
             return
         id_ticket = self.var_id.get().strip().upper()
         if not id_ticket:
-            self.lbl_errore.config(text="Manca l'ID del ticket")
+            self._errore("Manca l'ID del ticket")
             self.e_id.focus_set()
             return
         data_testo = self.var_data.get().strip()
         data_ticket = core.data_iso(data_testo)
         if data_testo and not data_ticket:
-            self.lbl_errore.config(text="Data non valida: usa gg/mm/aaaa")
+            self._errore("Data non valida: usa gg/mm/aaaa")
             return
         netto_testo = self.var_netto.get().strip()
         netto = core.peso_kg(netto_testo)
         if netto_testo and netto is None:
-            self.lbl_errore.config(text="Peso netto non valido")
+            self._errore("Peso netto non valido")
             return
         f = self._id_voce("fornitori", self.cb_forn.get(), "fornitori")
         if f is False:
@@ -667,7 +1157,21 @@ class App(tk.Tk):
             self.bell()
 
     def stato(self, testo: str, colore: str = GRIGIO):
-        self.lbl_stato.config(text=testo, fg=colore)
+        """Barra in basso: il pallino dice com'è andata (verde ok, ambra in corso, rosso errore)."""
+        pallino = {ROSSO: ROSSO, BLU: AMBRA}.get(colore, VERDE_OK)
+        self.lbl_pallino.config(fg=pallino)
+        self.lbl_stato.config(text=testo, fg=ROSSO if colore == ROSSO else GRIGIO)
+
+    def _errore(self, testo: str):
+        self.lbl_errore.config(text=testo)
+
+    def aggiorna_percorsi(self):
+        testo = f"Archivio: {self.imp.cartella_archivio}" if self.imp.cartella_archivio else ""
+        if self.imp.cartella_backup:
+            testo += f"   ·   Backup: {self.imp.cartella_backup}"
+        self.lbl_percorsi.config(text=testo)
+        sigle = sorted({r["sigla"] for r in self.archivio.ddt() if r.get("sigla")}) if self.archivio else []
+        self.lbl_sotto.config(text="Scanner DDT" + (f" · sigla {', '.join(sigle)}" if sigle else ""))
 
     def mostra_errori(self):
         messagebox.showwarning("Dettagli", "\n".join(self.ultimi_errori[-30:]) or "Nessun errore")
@@ -744,7 +1248,12 @@ class App(tk.Tk):
             f = tk.Frame(win, bg="white", padx=8)
             f.grid(row=0, column=col, sticky="nsew")
             tk.Label(f, text=titolo, bg="white", font=(FONT, 13, "bold")).pack(anchor="w")
-            lb = tk.Listbox(f, width=40, height=18, font=(FONT, 10), activestyle="none", selectbackground=BLU)
+            rc = tk.Frame(f, bg="white")
+            rc.pack(fill="x", pady=(4, 0))
+            tk.Label(rc, text="Cerca", bg="white", fg=GRIGIO).pack(side="left")
+            var_cerca = tk.StringVar()
+            ttk.Entry(rc, textvariable=var_cerca).pack(side="left", fill="x", expand=True, padx=(6, 0))
+            lb = tk.Listbox(f, width=48, height=18, font=(FONT, 10), activestyle="none", selectbackground=BLU)
             lb.pack(fill="both", expand=True, pady=6)
             riga = tk.Frame(f, bg="white")
             riga.pack(fill="x")
@@ -756,12 +1265,17 @@ class App(tk.Tk):
             ttk.Entry(riga, textvariable=var_nome).pack(side="left", fill="x", expand=True, padx=4)
             ids: list[int] = []
 
-            def carica(lb=lb, tabella=tabella, ids=ids):
+            def carica(lb=lb, tabella=tabella, ids=ids, var_cerca=var_cerca):
                 lb.delete(0, "end")
                 ids.clear()
+                t = var_cerca.get().strip()
                 for r in self.archivio.elenco(tabella):
+                    if t and not corrisponde(t, etichetta(r)):
+                        continue
                     lb.insert("end", etichetta(r))
                     ids.append(r["id"])
+
+            var_cerca.trace_add("write", lambda *a, carica=carica: carica())
 
             def scegli(e, lb=lb, tabella=tabella, ids=ids, var_cod=var_cod, var_nome=var_nome):
                 s = lb.curselection()
