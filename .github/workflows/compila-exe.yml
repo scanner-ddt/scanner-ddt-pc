@@ -1,0 +1,53 @@
+name: Compila programma Windows
+
+on:
+  push:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  compila:
+    runs-on: windows-latest
+    steps:
+      - name: Scarica il codice
+        uses: actions/checkout@v4
+
+      - name: Prepara Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Installa le librerie
+        run: pip install pyinstaller pymupdf openpyxl
+
+      - name: Collaudo del motore
+        env:
+          PYTHONIOENCODING: utf-8
+        run: |
+          python test/test_core.py
+          python test/test_v2.py
+
+      - name: Scrive il numero di versione
+        shell: bash
+        run: echo "VERSIONE = 'build ${{ github.run_number }}'" > versione.py
+
+      - name: Crea ScannerDDT-PC.exe
+        run: pyinstaller --noconfirm --onefile --windowed --name ScannerDDT-PC --icon icona.ico --add-data "icona.ico;." --collect-all pymupdf app.py
+
+      - name: Salva il programma tra gli artefatti
+        uses: actions/upload-artifact@v4
+        with:
+          name: ScannerDDT-PC
+          path: dist/ScannerDDT-PC.exe
+
+      - name: Pubblica nella release "ultima"
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release delete ultima --yes --cleanup-tag || true
+          gh release create ultima dist/ScannerDDT-PC.exe \
+            --title "Scanner DDT PC - ultima versione" \
+            --notes "Compilato automaticamente (build ${{ github.run_number }}). Scarica ScannerDDT-PC.exe e avvialo."
