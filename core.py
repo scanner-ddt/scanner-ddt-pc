@@ -199,18 +199,26 @@ class Archivio:
         self.db.commit()
         return esito
 
-    def importa_voci(self, tabella: str, voci: list[tuple[str, str]]) -> tuple[int, int]:
-        """Importa (codice, nome): aggiorna il nome se il codice esiste già, altrimenti aggiunge. -> (aggiunti, aggiornati)"""
+    def importa_voci(self, tabella: str, voci: list[tuple[str, str]]) -> tuple[int, int, list[str]]:
+        """Importa (codice, nome): aggiorna il nome se il codice esiste già, altrimenti aggiunge.
+        Un ID che compare più volte nel file è ambiguo: quelle righe vengono saltate (mai sovrascritte).
+        -> (aggiunti, aggiornati, descrizione delle righe saltate)"""
+        from collections import Counter
+        pulite = [(str(c or "").strip(), str(n or "").strip()) for c, n in voci]
+        pulite = [(c, n) for c, n in pulite if n]
+        ripetuti = {c for c, k in Counter(c for c, _ in pulite if c).items() if k > 1}
         aggiunti = aggiornati = 0
-        for codice, nome in voci:
-            codice, nome = str(codice or "").strip(), str(nome or "").strip()
-            if not nome:
+        saltati: list[str] = []
+        for codice, nome in pulite:
+            if codice in ripetuti:
+                saltati.append(f"{codice} – {nome} (ID ripetuto nel file)")
                 continue
             per_codice = self.db.execute(f"SELECT id FROM {tabella} WHERE codice = ? AND codice <> ''", (codice,)).fetchone()
             per_nome = self.db.execute(f"SELECT id FROM {tabella} WHERE nome = ?", (nome,)).fetchone()
             if per_codice:
                 if per_nome and per_nome["id"] != per_codice["id"]:
-                    continue  # nome già usato da un'altra voce: lo salto per non creare doppioni
+                    saltati.append(f"{codice} – {nome} (nome già usato da un'altra voce)")
+                    continue
                 self.db.execute(f"UPDATE {tabella} SET nome = ?, attivo = 1 WHERE id = ?", (nome, per_codice["id"]))
                 aggiornati += 1
             elif per_nome:
@@ -220,7 +228,7 @@ class Archivio:
                 self.db.execute(f"INSERT INTO {tabella}(nome, codice) VALUES (?, ?)", (nome, codice))
                 aggiunti += 1
         self.db.commit()
-        return aggiunti, aggiornati
+        return aggiunti, aggiornati, saltati
 
     # ---- DDT
     def ddt(self, mese: str = "", solo_da_associare: bool = False, cerca: str = "") -> list[dict]:
@@ -472,32 +480,56 @@ def fogli_excel(file: Path) -> list[str]:
         wb.close()
 
 
-def leggi_elenco_excel(file: Path, foglio: str) -> list[tuple[str, str]]:
-    """Cerca nelle prime righe un'intestazione tipo «ID/Codice» + «Fornitore/Nome/Ragione sociale»;
-    se non la trova usa le colonne A (ID) e B (nome). Restituisce [(codice, nome), ...]."""
+def _testo_cella(v) -> str:
+    if v is None:
+        return ""
+    if isinstance(v, float) and v.is_integer():
+        return str(int(v))
+    return str(v).strip()
+
+
+def righe_excel(file: Path, foglio: str) -> list[list[str]]:
+    """Tutte le righe del foglio come testo (celle vuote = "")."""
     from openpyxl import load_workbook
     wb = load_workbook(file, read_only=True, data_only=True)
     try:
-        righe = [list(r) for r in wb[foglio].iter_rows(values_only=True)]
+        return [[_testo_cella(v) for v in r] for r in wb[foglio].iter_rows(values_only=True)]
     finally:
         wb.close()
-    testo = lambda v: "" if v is None else (str(int(v)) if isinstance(v, float) and v.is_integer() else str(v)).strip()
-    inizio, c_cod, c_nome = 0, 0, 1
+
+
+_RE_INTEST_ID = re.compile(r"^(id|cod\.?|codice|cod\. ?fornitore|codice fornitore|n\.|n°|nr\.?|num\.?|numero)$")
+_RE_INTEST_NOME = re.compile(r"fornitor|trasportat|nome|ragione|denominaz|ditta")
+
+
+def rileva_colonne(righe: list[list[str]]) -> tuple[int, int, int]:
+    """Cerca nelle prime 15 righe un'intestazione «ID» + «nome». -> (prima riga dati, colonna ID, colonna nome).
+    Se non la trova: dati dalla riga 0, ID in colonna A, nome in colonna B."""
     for i, r in enumerate(righe[:15]):
-        celle = [testo(v).lower() for v in r]
-        cod = next((j for j, v in enumerate(celle) if re.match(r"^(id|cod|codice|n\.?|num)", v)), None)
-        nom = next((j for j, v in enumerate(celle) if re.search(r"fornitor|trasportat|nome|ragione|denominaz|ditta", v)), None)
-        if cod is not None and nom is not None and cod != nom:
-            inizio, c_cod, c_nome = i + 1, cod, nom
-            break
+        celle = [v.lower().strip() for v in r]
+        cod = next((j for j, v in enumerate(celle) if _RE_INTEST_ID.match(v)), None)
+        nom = next((j for j, v in enumerate(celle) if j != cod and _RE_INTEST_NOME.search(v)), None)
+        if cod is not None and nom is not None:
+            return i + 1, cod, nom
+    return 0, 0, 1
+
+
+def voci_da_righe(righe: list[list[str]], inizio: int, c_cod: int, c_nome: int) -> list[tuple[str, str]]:
+    """Estrae (ID, nome) dalle righe, saltando nomi vuoti e nomi ripetuti. c_cod = -1: nessuna colonna ID."""
     voci, visti = [], set()
     for r in righe[inizio:]:
-        cod = testo(r[c_cod]) if c_cod < len(r) else ""
-        nome = testo(r[c_nome]) if c_nome < len(r) else ""
+        cod = r[c_cod] if 0 <= c_cod < len(r) else ""
+        nome = r[c_nome] if c_nome < len(r) else ""
         if nome and nome.lower() not in visti:
             visti.add(nome.lower())
             voci.append((cod, nome))
     return voci
+
+
+def leggi_elenco_excel(file: Path, foglio: str) -> list[tuple[str, str]]:
+    """Lettura automatica (intestazione riconosciuta o colonne A/B). Restituisce [(codice, nome), ...]."""
+    righe = righe_excel(file, foglio)
+    return voci_da_righe(righe, *rileva_colonne(righe))
 
 
 # ------------------------------------------------------------ export Excel

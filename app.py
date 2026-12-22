@@ -12,6 +12,7 @@ import tkinter as tk
 from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
 
+import aggiorna
 import core
 
 try:  # scritto da GitHub durante la compilazione
@@ -146,7 +147,10 @@ class App(tk.Tk):
         self.lbl_stato = tk.Label(self.barra, text="", bg="white", fg=GRIGIO, font=(FONT, 9), anchor="w")
         self.lbl_stato.pack(side="left", fill="x", expand=True)
         self.btn_dettagli = ttk.Button(self.barra, text="Dettagli errori", command=self.mostra_errori)
-        tk.Label(self.barra, text=f"Versione {VERSIONE}", bg="white", fg=GRIGIO, font=(FONT, 9)).pack(side="right")
+        ttk.Button(self.barra, text="Aggiorna programma", command=lambda: self.controlla_aggiornamento(True)).pack(side="right")
+        tk.Label(self.barra, text=f"Versione {VERSIONE}", bg="white", fg=GRIGIO, font=(FONT, 9)).pack(side="right", padx=8)
+        self.btn_nuova = tk.Button(self.barra, text="", bg=VERDE, fg="white", relief="flat", padx=10,
+                                   font=(FONT, 9, "bold"), cursor="hand2", command=lambda: self.controlla_aggiornamento(True))
 
         self.corpo = ttk.PanedWindow(self, orient="horizontal")
         self.corpo.pack(fill="both", expand=True, padx=16, pady=(0, 8))
@@ -275,6 +279,82 @@ class App(tk.Tk):
         else:
             self._apri_archivio()
         self.after(1500, self.ciclo)
+        aggiorna.pulisci_vecchio()
+        self.after(4000, lambda: self.controlla_aggiornamento(False))
+
+    # ------------------------------------------------------------ aggiornamento del programma
+    def controlla_aggiornamento(self, chiesto: bool):
+        """All'avvio (chiesto=False) controlla in silenzio e mostra il pulsante verde se c'è una novità.
+        Dal pulsante (chiesto=True) chiede conferma, scarica, sostituisce l'.exe e riavvia."""
+        def lavoro():
+            try:
+                esito = aggiorna.cerca(VERSIONE)
+                self.after(0, lambda: fine(esito, None))
+            except Exception as e:
+                self.after(0, lambda e=e: fine(None, e))
+
+        def fine(esito, errore):
+            if esito:
+                self.btn_nuova.config(text=f"Nuova versione disponibile (build {esito[0]}) – Aggiorna")
+                self.btn_nuova.pack(side="right", padx=8)
+            if not chiesto:
+                return
+            if errore:
+                messagebox.showwarning("Aggiornamento", f"Non riesco a controllare gli aggiornamenti:\n{errore}\n\n"
+                                                        "Controlla la connessione a internet.")
+            elif not esito:
+                messagebox.showinfo("Aggiornamento", f"Hai già l'ultima versione ({VERSIONE}).")
+            else:
+                self.installa_aggiornamento(*esito)
+
+        threading.Thread(target=lavoro, daemon=True).start()
+
+    def installa_aggiornamento(self, build: int, url: str):
+        exe = aggiorna.eseguibile()
+        if not exe:
+            messagebox.showinfo("Aggiornamento", f"È disponibile la build {build}, ma il programma è avviato da sorgente:\n"
+                                                 "aggiorna i file a mano.")
+            return
+        if not messagebox.askyesno("Aggiornamento", f"È disponibile la build {build} (tu hai la {VERSIONE}).\n\n"
+                                                    "Scarico e installo adesso? Il programma si riavvierà da solo.\n"
+                                                    "Archivio, dati e impostazioni restano come sono."):
+            return
+        nuovo = exe.with_name(exe.name + ".nuovo")
+        self.stato("Scarico la nuova versione…", BLU)
+
+        def avanz(fr):
+            self.after(0, lambda: self.stato(f"Scarico la nuova versione… {int(fr * 100)}%", BLU))
+
+        def lavoro():
+            try:
+                aggiorna.scarica(url, nuovo, avanz)
+                self.after(0, completa)
+            except Exception as e:
+                self.after(0, lambda e=e: (self.stato("Aggiornamento non riuscito.", ROSSO),
+                                           messagebox.showerror("Aggiornamento", f"Download non riuscito:\n{e}")))
+
+        def completa():
+            if self.in_sync:
+                self.stato("Attendo la fine del controllo in corso per aggiornare…", BLU)
+                self.after(1000, completa)
+                return
+            self.in_sync = True  # da qui non parte più nessun controllo di Drive
+            try:
+                aggiorna.installa_e_riavvia(nuovo, exe)
+            except Exception as e:
+                self.in_sync = False
+                messagebox.showerror("Aggiornamento", f"Non riesco a sostituire il programma:\n{e}\n\n"
+                                                      "Puoi scaricarlo a mano dalla pagina Releases su GitHub.")
+                return
+            try:
+                if self.archivio:
+                    self.archivio.chiudi()
+            except Exception:
+                pass
+            self.destroy()
+            os._exit(0)
+
+        threading.Thread(target=lavoro, daemon=True).start()
 
     def scegli_archivio(self) -> bool:
         iniziale = self.imp.cartella_archivio if Path(self.imp.cartella_archivio or "").is_dir() else str(Path.home() / "Documents")
@@ -739,16 +819,30 @@ class App(tk.Tk):
                 foglio = fogli[0] if len(fogli) == 1 else self._scegli_foglio(win, fogli)
                 if not foglio:
                     return
-                voci = core.leggi_elenco_excel(Path(file), foglio)
-                if not voci:
-                    messagebox.showinfo("Importa", "Nel foglio scelto non ho trovato nomi da importare.", parent=win)
+                try:
+                    righe = core.righe_excel(Path(file), foglio)
+                except Exception as e:
+                    messagebox.showerror("Importa", f"Non riesco a leggere il foglio:\n{e}", parent=win)
                     return
-                anteprima = "\n".join(f"{c or '(senza ID)'} – {n}" for c, n in voci[:8])
-                if messagebox.askyesno("Importa", f"Ho trovato {len(voci)} voci nel foglio «{foglio}», ad esempio:\n\n"
-                                                  f"{anteprima}\n\nImportarle?", parent=win):
-                    agg, mod = self.archivio.importa_voci(tabella, voci)
-                    dopo()
-                    messagebox.showinfo("Importa", f"Aggiunti {agg}, aggiornati {mod}.", parent=win)
+                if not any(any(c for c in r) for r in righe):
+                    messagebox.showinfo("Importa", "Il foglio scelto è vuoto.", parent=win)
+                    return
+                scelta = self._scegli_colonne(win, righe, titolo)
+                if not scelta:
+                    return
+                voci = core.voci_da_righe(righe, *scelta)
+                if not voci:
+                    messagebox.showinfo("Importa", "Con queste colonne non ho trovato nomi da importare.", parent=win)
+                    return
+                agg, mod, saltati = self.archivio.importa_voci(tabella, voci)
+                dopo()
+                msg = f"Aggiunti {agg}, aggiornati {mod}."
+                if saltati:
+                    msg += f"\n\nNon importati {len(saltati)}:\n" + "\n".join(saltati[:12])
+                    if len(saltati) > 12:
+                        msg += f"\n… e altri {len(saltati) - 12}"
+                    msg += "\n\nPuoi aggiungerli a mano con ID + Nome → Aggiungi."
+                messagebox.showinfo("Importa", msg, parent=win)
 
             bt = tk.Frame(f, bg="white")
             bt.pack(fill="x", pady=6)
@@ -757,6 +851,99 @@ class App(tk.Tk):
             ttk.Button(bt, text="Elimina", command=elimina).pack(side="left")
             ttk.Button(bt, text="Importa da Excel…", command=importa).pack(side="right")
             carica()
+
+    def _scegli_colonne(self, padre, righe: list[list[str]], titolo: str):
+        """Mostra le prime righe del foglio e fa scegliere colonna ID, colonna nome e riga di partenza.
+        -> (prima riga dati, colonna ID o -1, colonna nome) oppure None."""
+        from openpyxl.utils import get_column_letter
+        n_col = max(len(r) for r in righe)
+        n_col = max(1, min(n_col, 26))
+        lettere = [get_column_letter(i + 1) for i in range(n_col)]
+        inizio0, cod0, nom0 = core.rileva_colonne(righe)
+
+        win = tk.Toplevel(padre)
+        win.title(f"Importa {titolo.lower()}: scegli le colonne")
+        win.configure(bg="white", padx=16, pady=12)
+        win.transient(padre)
+        win.grab_set()
+        tk.Label(win, text="Ecco le prime righe del foglio. Indica dove sono l'ID e il nome, e da quale riga partono i dati.",
+                 bg="white").pack(anchor="w")
+
+        cornice = tk.Frame(win, bg="white")
+        cornice.pack(fill="both", expand=True, pady=8)
+        tv = ttk.Treeview(cornice, columns=["riga"] + lettere, show="headings", height=12)
+        tv.heading("riga", text="Riga")
+        tv.column("riga", width=44, anchor="e", stretch=False)
+        for l in lettere:
+            tv.heading(l, text=l)
+            tv.column(l, width=110, stretch=False)
+        for i, r in enumerate(righe[:40]):
+            tv.insert("", "end", values=[i + 1] + [(r[j] if j < len(r) else "") for j in range(n_col)])
+        sx = ttk.Scrollbar(cornice, orient="horizontal", command=tv.xview)
+        sy = ttk.Scrollbar(cornice, orient="vertical", command=tv.yview)
+        tv.configure(xscrollcommand=sx.set, yscrollcommand=sy.set)
+        tv.grid(row=0, column=0, sticky="nsew")
+        sy.grid(row=0, column=1, sticky="ns")
+        sx.grid(row=1, column=0, sticky="ew")
+        cornice.columnconfigure(0, weight=1)
+        cornice.rowconfigure(0, weight=1)
+
+        opz_id = ["(nessun ID)"] + [f"Colonna {l}" for l in lettere]
+        opz_nome = [f"Colonna {l}" for l in lettere]
+        f = tk.Frame(win, bg="white")
+        f.pack(fill="x")
+        tk.Label(f, text="Colonna ID:", bg="white").grid(row=0, column=0, sticky="w")
+        cb_id = ttk.Combobox(f, values=opz_id, state="readonly", width=14)
+        cb_id.set(opz_id[cod0 + 1] if cod0 < n_col else opz_id[0])
+        cb_id.grid(row=0, column=1, padx=(4, 16))
+        tk.Label(f, text="Colonna nome:", bg="white").grid(row=0, column=2, sticky="w")
+        cb_nome = ttk.Combobox(f, values=opz_nome, state="readonly", width=14)
+        cb_nome.set(opz_nome[min(nom0, n_col - 1)])
+        cb_nome.grid(row=0, column=3, padx=(4, 16))
+        tk.Label(f, text="I dati iniziano dalla riga:", bg="white").grid(row=0, column=4, sticky="w")
+        sp = ttk.Spinbox(f, from_=1, to=max(1, len(righe)), width=6)
+        sp.set(inizio0 + 1)
+        sp.grid(row=0, column=5, padx=4)
+
+        lbl = tk.Label(win, bg="white", justify="left", anchor="w", font=("Segoe UI", 9))
+        lbl.pack(fill="x", pady=(10, 4))
+        risultato: dict = {}
+
+        def valori():
+            try:
+                inizio = max(0, int(sp.get()) - 1)
+            except ValueError:
+                inizio = 0
+            return inizio, opz_id.index(cb_id.get()) - 1, opz_nome.index(cb_nome.get())
+
+        def aggiorna(*_):
+            inizio, c_cod, c_nome = valori()
+            voci = core.voci_da_righe(righe, inizio, c_cod, c_nome)
+            from collections import Counter
+            rip = sum(1 for c, k in Counter(c for c, _ in voci if c).items() if k > 1)
+            testo = f"Verranno importate {len(voci)} voci. Prime righe:\n" + "\n".join(
+                f"   {c or '(senza ID)'} – {n}" for c, n in voci[:6])
+            if rip:
+                testo += f"\n\n⚠ {rip} ID compaiono più volte: forse la colonna ID non è quella giusta."
+            lbl.config(text=testo, fg="#b00020" if rip else "black")
+
+        for w in (cb_id, cb_nome):
+            w.bind("<<ComboboxSelected>>", aggiorna)
+        sp.configure(command=aggiorna)
+        sp.bind("<KeyRelease>", aggiorna)
+        aggiorna()
+
+        def ok():
+            risultato["v"] = valori()
+            win.destroy()
+
+        b = tk.Frame(win, bg="white")
+        b.pack(fill="x", pady=(8, 0))
+        ttk.Button(b, text="Importa", command=ok).pack(side="right")
+        ttk.Button(b, text="Annulla", command=win.destroy).pack(side="right", padx=6)
+        win.geometry("900x560")
+        padre.wait_window(win)
+        return risultato.get("v")
 
     def _scegli_foglio(self, padre, fogli: list[str]) -> str | None:
         win = tk.Toplevel(padre)

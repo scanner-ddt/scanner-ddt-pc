@@ -83,3 +83,6 @@ for row in wb["DDT"].iter_rows(values_only=True): print(row)
 for row in wb["Riepilogo"].iter_rows(values_only=True): print(row)
 assert wb["DDT"].cell(1, 8).value == "Vasca / Trincea" and wb["DDT"].cell(2, 4).value == 1
 print("\nTEST VERSIONE 2 SUPERATI")
+
+# import fornitori (colonne e ID ripetuti)
+import runpy; runpy.run_path(str(Path(__file__).resolve().parent / "test_import.py"))
