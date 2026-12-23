@@ -82,3 +82,29 @@ def pulisci_vecchio() -> None:
                 f.unlink(missing_ok=True)
             except OSError:
                 pass  # il vecchio processo sta ancora chiudendo: ci riprova al prossimo avvio
+
+
+def exe_installato() -> Path | None:
+    """Dove lo mette il programma di installazione (per l'utente, senza permessi di amministratore)."""
+    base = os.environ.get("LOCALAPPDATA")
+    return Path(base) / "Programs" / "Scanner DDT" / NOME_EXE if base else None
+
+
+def copia_fuori_posto() -> Path | None:
+    """Se si sta usando un .exe scaricato a parte (es. in Download) mentre il programma è installato,
+    restituisce il percorso di quello installato, che è sempre quello aggiornato."""
+    exe, inst = eseguibile(), exe_installato()
+    if not exe or not inst or not inst.is_file():
+        return None
+    try:
+        if exe.resolve() == inst.resolve():
+            return None
+    except OSError:
+        return None
+    return inst
+
+
+def avvia(percorso: Path) -> None:
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("_MEI", "_PYI"))}
+    env["PYINSTALLER_RESET_ENVIRONMENT"] = "1"
+    subprocess.Popen([str(percorso)], env=env, close_fds=True)

@@ -22,7 +22,8 @@ except ImportError:
 
 # palette della nuova grafica: verde impianto, ambra per «da associare», fondo grigio caldo
 SCURO, ACCENTO, ACCENTO_SCURO, ACCENTO_CHIARO = "#17211C", "#1F6F4A", "#15523A", "#E8F1EC"
-AMBRA, AMBRA_TESTO, AMBRA_CHIARO, VERDE_OK = "#E0961F", "#7A4B06", "#FBEFD9", "#2E9B63"
+AMBRA, AMBRA_TESTO, AMBRA_CHIARO, VERDE_OK = "#D9731A", "#7A3E06", "#FBE9D9", "#2E9B63"
+GIALLO, GIALLO_TESTO, GIALLO_CHIARO = "#E8C33A", "#6B5300", "#FBF3D0"   # «Incompleto»
 FONDO, BORDO, BORDO_CAMPO, TESTA_TAB, SELEZIONE = "#F3F4F1", "#DDE1DA", "#CBD2C9", "#F7F8F5", "#DCEBE2"
 INCHIOSTRO, GRIGIO, ROSSO = "#1B2420", "#56625B", "#B42318"
 BLU, BLU_CHIARO, VERDE, CARTA = ACCENTO, ACCENTO_CHIARO, "#1D7A45", FONDO   # nomi usati dalle finestre secondarie
@@ -135,18 +136,19 @@ class CampoCerca(ttk.Frame):
 
     # tendina
     def _apri(self, voci: list[str]):
+        """La tendina è un riquadro disegnato DENTRO la finestra principale (non una finestra a parte):
+        su Windows una finestrella separata, chiudendosi, può togliere la tastiera alla finestra principale
+        e lasciare bloccate le altre caselle."""
         if not voci:
             self.chiudi()
             return
+        radice = self.winfo_toplevel()
         if not self.popup:
-            self.popup = tk.Toplevel(self)
-            self.popup.wm_overrideredirect(True)
-            self.popup.transient(self.winfo_toplevel())
-            fr = tk.Frame(self.popup, bg="white", highlightthickness=1, highlightbackground=BORDO_CAMPO)
-            fr.pack(fill="both", expand=True)
-            self.lb = tk.Listbox(fr, font=(FONT, 10), activestyle="none", selectbackground=ACCENTO_CHIARO,
-                                 selectforeground=ACCENTO_SCURO, bd=0, highlightthickness=0, exportselection=False)
-            sb = ttk.Scrollbar(fr, orient="vertical", command=self.lb.yview)
+            self.popup = tk.Frame(radice, bg="white", highlightthickness=1, highlightbackground=BORDO_CAMPO)
+            self.lb = tk.Listbox(self.popup, font=(FONT, 10), activestyle="none", selectbackground=ACCENTO_CHIARO,
+                                 selectforeground=ACCENTO_SCURO, bd=0, highlightthickness=0, exportselection=False,
+                                 takefocus=0)
+            sb = ttk.Scrollbar(self.popup, orient="vertical", command=self.lb.yview)
             self.lb.configure(yscrollcommand=sb.set)
             self.lb.pack(side="left", fill="both", expand=True)
             sb.pack(side="right", fill="y")
@@ -162,13 +164,13 @@ class CampoCerca(ttk.Frame):
             self.lb.see(i)
         self.lb.configure(height=min(10, len(voci)))
         self.update_idletasks()
-        x, y = self.winfo_rootx(), self.winfo_rooty() + self.winfo_height()
-        larg = max(self.winfo_width(), 380)
+        x = self.winfo_rootx() - radice.winfo_rootx()
+        y = self.winfo_rooty() - radice.winfo_rooty() + self.winfo_height()
+        larg = min(max(self.winfo_width(), 380), radice.winfo_width() - x - 8)
         alt = self.lb.winfo_reqheight() + 4
-        if y + alt > self.winfo_screenheight() - 40:  # non c'è spazio sotto: apre verso l'alto
-            y = self.winfo_rooty() - alt
-        self.popup.geometry(f"{larg}x{alt}+{x}+{y}")
-        self.popup.deiconify()
+        if y + alt > radice.winfo_height() - 8:  # non c'è spazio sotto: apre verso l'alto
+            y = max(0, y - self.winfo_height() - alt)
+        self.popup.place(x=x, y=y, width=larg, height=alt)
         self.popup.lift()
 
     def chiudi(self):
@@ -184,8 +186,13 @@ class CampoCerca(ttk.Frame):
             f = self.focus_get()
         except (KeyError, tk.TclError):
             f = None
-        if f not in (self.entry, self.lb):
+        if f is not self.entry:
             self.chiudi()
+            t = self.var.get().strip()
+            if t and t not in self.valori:
+                trovate = self.filtrate()
+                if len(trovate) == 1:   # una sola voce corrisponde a quanto scritto: la completa
+                    self.var.set(trovate[0])
             self._notifica()
 
     def mostra_tutto(self):
@@ -281,6 +288,7 @@ class App(tk.Tk):
         self.voci: dict[str, dict[str, int]] = {"fornitori": {}, "trasportatori": {}}
         self._stili()
         self._costruisci()
+        self.protocol("WM_DELETE_WINDOW", self.chiudi_programma)
         self.after(300, self._avvio)
 
     # ------------------------------------------------------------ aspetto
@@ -363,8 +371,8 @@ class App(tk.Tk):
         return b
 
     def _costruisci(self):
-        self.img_da = self._pallino(AMBRA)
-        self.img_ok = self._pallino(VERDE_OK)
+        self.img_stato = {"Da associare": self._pallino(AMBRA), "Incompleto": self._pallino(GIALLO),
+                          "Completo": self._pallino(VERDE_OK)}
 
         # ---- testata scura: titolo, contatori, comandi
         top = tk.Frame(self, bg=SCURO, padx=20, pady=12)
@@ -386,7 +394,7 @@ class App(tk.Tk):
         tk.Label(p2, text="●", bg="#3A2E17", fg="#F2A93B", font=(FONT, 9)).pack(side="left")
         self.lbl_da_associare = tk.Label(p2, text="0", bg="#3A2E17", fg="#F7C46C", font=(FONT, 12, "bold"))
         self.lbl_da_associare.pack(side="left", padx=(6, 0))
-        self.lbl_txt_da = tk.Label(p2, text="da associare", bg="#3A2E17", fg="#F1DDB5", font=(FONT, 10))
+        self.lbl_txt_da = tk.Label(p2, text="da completare", bg="#3A2E17", fg="#F1DDB5", font=(FONT, 10))
         self.lbl_txt_da.pack(side="left", padx=(6, 0))
         for w in (p2, *p2.winfo_children()):  # clic sul contatore = mostra solo i da associare
             w.bind("<Button-1>", lambda e: self.imposta_stato_filtro("da"))
@@ -422,7 +430,7 @@ class App(tk.Tk):
         seg.grid(row=0, column=6, padx=(0, 16))
         self.filtro_stato = "tutti"
         self.seg_stato: dict[str, tk.Button] = {}
-        for i, (chiave, testo) in enumerate([("tutti", "Tutti"), ("da", "Da associare"), ("assoc", "Associati")]):
+        for i, (chiave, testo) in enumerate([("tutti", "Tutti"), ("da", "Da completare"), ("assoc", "Completi")]):
             bt = tk.Button(seg, text=testo, relief="flat", bd=0, padx=12, pady=5, cursor="hand2", font=(FONT, 10),
                            command=lambda c=chiave: self.imposta_stato_filtro(c))
             bt.pack(side="left", padx=(0 if i == 0 else 1, 0))
@@ -539,7 +547,7 @@ class App(tk.Tk):
 
         bott = tk.Frame(sc, bg="white")
         bott.pack(fill="x", pady=(14, 0))
-        ttk.Button(bott, text="Salva e vai al prossimo da associare", style="Primario.TButton",
+        ttk.Button(bott, text="Salva e vai al prossimo da completare", style="Primario.TButton",
                    command=lambda: self.salva(prossimo=True)).pack(side="right")
         ttk.Button(bott, text="Salva", command=self.salva).pack(side="right", padx=8)
         self.lbl_errore = tk.Label(bott, text="", bg="white", fg=ROSSO, font=(FONT, 9, "bold"), anchor="w")
@@ -557,7 +565,7 @@ class App(tk.Tk):
         self.tree.column("#0", width=124, minwidth=110, stretch=False)
         for c, t, w, al in [("id", "ID ticket", 72, "w"), ("ddt", "N. DDT", 66, "w"),
                             ("fornitore", "Fornitore", 160, "w"), ("netto", "Netto kg", 74, "e"),
-                            ("stato", "Stato", 114, "w")]:
+                            ("stato", "Stato", 128, "w")]:
             self.tree.heading(c, text=t, anchor=al)
             self.tree.column(c, width=w, minwidth=50, anchor=al, stretch=(c == "fornitore"))
         self.tree.tag_configure("gruppo", background=FONDO, foreground="#3B4640", font=(FONT, 9, "bold"))
@@ -855,7 +863,7 @@ class App(tk.Tk):
                                        fornitori_ids=self._ids_filtro("fornitori", self.flt_forn),
                                        trasportatori_ids=self._ids_filtro("trasportatori", self.flt_trasp))
         if self.filtro_stato == "assoc":
-            self.righe = [r for r in self.righe if r["stato"] == "Associato"]
+            self.righe = [r for r in self.righe if r["stato"] == "Completo"]
         self.tree.delete(*self.tree.get_children())
         # un gruppo per giorno, con il riepilogo della giornata
         giorni: dict[str, list[dict]] = {}
@@ -863,21 +871,20 @@ class App(tk.Tk):
             giorni.setdefault(r["data_doc"], []).append(r)
         for giorno, righe in giorni.items():
             d = dt.date.fromisoformat(giorno)
-            n_da = sum(1 for r in righe if r["stato"] != "Associato")
+            n_da = sum(1 for r in righe if r["stato"] != "Completo")
             g = self.tree.insert("", "end", iid=f"g{giorno}", open=True, tags=("gruppo",),
                                  text=f"{GIORNI_BREVI[d.weekday()]} {d.day} {MESI_IT[d.month - 1][:3]}",
                                  values=(f"{len(righe)} DDT", "", "", "",
-                                         f"{n_da} da associare" if n_da else "tutti associati"))
+                                         f"{n_da} da completare" if n_da else "tutti completi"))
             for r in righe:
-                ok = r["stato"] == "Associato"
                 forn = f"{r['codice_fornitore']} – {r['fornitore']}" if r["codice_fornitore"] else (r["fornitore"] or "—")
-                self.tree.insert(g, "end", iid=str(r["id"]), image=self.img_ok if ok else self.img_da,
+                self.tree.insert(g, "end", iid=str(r["id"]), image=self.img_stato[r["stato"]],
                                  text=" " + d.strftime("%d/%m/%Y"),
                                  values=(r["progressivo"], r["numero_ddt"], forn, migliaia(r["netto_kg"]), r["stato"]))
         n_da = self.archivio.conta_da_associare()
         self.lbl_conteggio.config(text=f"{len(self.righe)} DDT in elenco · ordinati per data e ID")
         self.lbl_da_associare.config(text=str(n_da))
-        self.lbl_txt_da.config(text="da associare" if n_da != 1 else "da associare")
+        self.lbl_txt_da.config(text="da completare")
         etich_mese = self.cb_mese.get()
         n_mese = len(self.archivio.ddt(mese=mese)) if mese else len(self.archivio.ddt())
         self.lbl_num_mese.config(text=str(n_mese))
@@ -898,6 +905,23 @@ class App(tk.Tk):
                 self.tree.selection_set(figli[0])
             return
         cambiato = not self.sel or self.sel["id"] != nuovo["id"]
+        if not cambiato and self.modificato():
+            # stesso DDT ricaricato (es. un controllo di Drive): non toccare quello che si sta scrivendo
+            self.sel = nuovo
+            return
+        if cambiato and self.sel and self.modificato():
+            risposta = messagebox.askyesnocancel(
+                "Modifiche non salvate",
+                f"Hai modificato il DDT ID {self.sel['progressivo']} senza salvare.\n\n"
+                "Sì = salva e passa all'altro DDT\nNo = lascia perdere le modifiche\nAnnulla = resta qui")
+            if risposta is None or (risposta and not self._salva_dati()):
+                self.tree.selection_set(str(self.sel["id"]))   # torna al DDT che si stava compilando
+                self.tree.see(str(self.sel["id"]))
+                return
+            if risposta:
+                self.aggiorna_mesi()
+                self.ricarica(mantieni_id=nuovo["id"])  # riseleziona il nuovo DDT con i dati aggiornati
+                return
         self.sel = r = nuovo
         self.lbl_nome.config(text=f"ID {r['progressivo']}")
         self.lbl_info.config(text=f"{r['nome_file']} · scansionato il "
@@ -906,8 +930,11 @@ class App(tk.Tk):
             self.badge_invio.config(text="Inviato", bg=ACCENTO_CHIARO, fg=ACCENTO_SCURO)
         else:
             self.badge_invio.config(text="In attesa di invio", bg="#EEF0EC", fg=GRIGIO)
-        if r["stato"] == "Associato":
-            self.badge_stato.config(text="Associato", bg=ACCENTO_CHIARO, fg=ACCENTO_SCURO)
+        if r["stato"] == "Completo":
+            self.badge_stato.config(text="Completo", bg=ACCENTO_CHIARO, fg=ACCENTO_SCURO)
+        elif r["stato"] == "Incompleto":
+            self.badge_stato.config(text="Incompleto · manca " + ", ".join(r["mancanti"]), bg=GIALLO_CHIARO,
+                                    fg=GIALLO_TESTO)
         else:
             self.badge_stato.config(text="Da associare", bg=AMBRA_CHIARO, fg=AMBRA_TESTO)
         self.var_id.set(r["progressivo"] or "")
@@ -917,6 +944,7 @@ class App(tk.Tk):
         self.var_note.set(r["note"] or "")
         self.cb_forn.set(self._etichetta_di("fornitori", r["fornitore_id"]))
         self.cb_trasp.set(self._etichetta_di("trasportatori", r["trasportatore_id"]))
+        self._caricato = self._valori_form()
         self.lbl_errore.config(text="")
         if cambiato:
             self.pagina = 0
@@ -1050,6 +1078,12 @@ class App(tk.Tk):
             return None
         if testo in self.voci[tabella]:
             return self.voci[tabella][testo]
+        trovate = [e for e in self.voci[tabella] if corrisponde(testo, e)]
+        if len(trovate) == 1:
+            return self.voci[tabella][trovate[0]]
+        if len(trovate) > 1:
+            self._errore(f"«{testo}» corrisponde a {len(trovate)} {etichetta_tabella}: sceglilo dalla tendina")
+            return False
         nome = testo.split(" – ", 1)[1].strip() if " – " in testo else testo
         for r in self.archivio.elenco(tabella, solo_attivi=False):
             if r["nome"].lower() == nome.lower() or (r["codice"] and r["codice"] == testo):
@@ -1064,46 +1098,82 @@ class App(tk.Tk):
             return id_
         return False
 
-    def salva(self, prossimo: bool = False):
+    def _valori_form(self) -> tuple:
+        return tuple(v.strip() for v in (self.var_id.get(), self.var_data.get(), self.var_netto.get(),
+                                          self.var_numddt.get(), self.var_note.get(), self.cb_forn.get(),
+                                          self.cb_trasp.get()))
+
+    def modificato(self) -> bool:
+        """True se nella scheda c'è qualcosa di scritto e non ancora salvato."""
+        return bool(self.sel) and self._valori_form() != getattr(self, "_caricato", None)
+
+    def _salva_dati(self) -> bool:
+        """Controlla e scrive la scheda nel database. False se manca qualcosa (l'errore è già mostrato)."""
         if not self.sel or not self.archivio:
-            return
+            return False
         id_ticket = self.var_id.get().strip().upper()
         if not id_ticket:
             self._errore("Manca l'ID del ticket")
             self.e_id.focus_set()
-            return
+            return False
         data_testo = self.var_data.get().strip()
         data_ticket = core.data_iso(data_testo)
         if data_testo and not data_ticket:
             self._errore("Data non valida: usa gg/mm/aaaa")
-            return
+            return False
         netto_testo = self.var_netto.get().strip()
         netto = core.peso_kg(netto_testo)
         if netto_testo and netto is None:
             self._errore("Peso netto non valido")
-            return
+            return False
         f = self._id_voce("fornitori", self.cb_forn.get(), "fornitori")
         if f is False:
-            return
+            return False
         t = self._id_voce("trasportatori", self.cb_trasp.get(), "trasportatori")
         if t is False:
-            return
-        id_corrente = self.sel["id"]
-        self.archivio.aggiorna_ddt(id_corrente, progressivo=id_ticket, data_ticket=data_ticket, netto_kg=netto,
+            return False
+        self.archivio.aggiorna_ddt(self.sel["id"], progressivo=id_ticket, data_ticket=data_ticket, netto_kg=netto,
                                    numero_ddt=self.var_numddt.get().strip(), fornitore_id=f, trasportatore_id=t,
                                    note=self.var_note.get().strip())
+        self._caricato = self._valori_form()
         self.lbl_errore.config(text="")
+        return True
+
+    def salva(self, prossimo: bool = False):
+        if not self._salva_dati():
+            return
+        id_corrente = self.sel["id"]
+        salvato = next((r for r in self.archivio.ddt() if r["id"] == id_corrente), None)
+        if salvato and salvato["mancanti"]:
+            self.stato(f"DDT ID {salvato['progressivo']} salvato, ma è incompleto: manca "
+                       f"{', '.join(salvato['mancanti'])}", AMBRA_TESTO)
+        elif salvato:
+            self.stato(f"DDT ID {salvato['progressivo']} salvato: completo.", VERDE)
         self.aggiorna_mesi()
         self.ricarica(mantieni_id=id_corrente)
         if prossimo:
             ids = [r["id"] for r in self.righe]
             pos = ids.index(id_corrente) if id_corrente in ids else -1
-            dopo = [r for r in self.righe[pos + 1:] + self.righe[:pos + 1] if r["stato"] != "Associato"]
+            dopo = [r for r in self.righe[pos + 1:] + self.righe[:pos + 1] if r["stato"] != "Completo"]
             if dopo:
                 self.tree.selection_set(str(dopo[0]["id"]))
                 self.tree.see(str(dopo[0]["id"]))
             else:
-                self.stato("Tutti i DDT in elenco sono associati.", VERDE)
+                self.stato("Tutti i DDT in elenco sono completi.", VERDE)
+
+    def chiudi_programma(self):
+        if self.modificato():
+            risposta = messagebox.askyesnocancel(
+                "Modifiche non salvate", f"Hai modificato il DDT ID {self.sel['progressivo']} senza salvare.\n\n"
+                                         "Vuoi salvarlo prima di chiudere?")
+            if risposta is None or (risposta and not self._salva_dati()):
+                return
+        try:
+            if self.archivio:
+                self.archivio.chiudi()
+        except Exception:
+            pass
+        self.destroy()
 
     # ------------------------------------------------------ sincronizzazione
     def ciclo(self):
@@ -1158,9 +1228,9 @@ class App(tk.Tk):
 
     def stato(self, testo: str, colore: str = GRIGIO):
         """Barra in basso: il pallino dice com'è andata (verde ok, ambra in corso, rosso errore)."""
-        pallino = {ROSSO: ROSSO, BLU: AMBRA}.get(colore, VERDE_OK)
+        pallino = {ROSSO: ROSSO, BLU: AMBRA, AMBRA_TESTO: AMBRA}.get(colore, VERDE_OK)
         self.lbl_pallino.config(fg=pallino)
-        self.lbl_stato.config(text=testo, fg=ROSSO if colore == ROSSO else GRIGIO)
+        self.lbl_stato.config(text=testo, fg=colore if colore in (ROSSO, AMBRA_TESTO) else GRIGIO)
 
     def _errore(self, testo: str):
         self.lbl_errore.config(text=testo)
@@ -1504,7 +1574,7 @@ class App(tk.Tk):
         win.transient(self)
         tk.Label(win, text="Mese da esportare", bg="white", font=(FONT, 11, "bold")).pack(anchor="w")
         cb = ttk.Combobox(win, values=mesi, state="readonly", width=14)
-        scelto = self.cb_mese.get()
+        scelto = self._mesi.get(self.cb_mese.get(), "")
         cb.set(scelto if scelto in mesi else mesi[0])
         cb.pack(anchor="w", pady=8)
         tk.Label(win, text="Il file DDT_AAAA-MM.xlsx va nella cartella «Export» dell'archivio.\n"
@@ -1514,7 +1584,9 @@ class App(tk.Tk):
         def vai():
             mese = cb.get()
             da = len(self.archivio.ddt(mese=mese, solo_da_associare=True))
-            if da and not messagebox.askyesno("Esporta", f"Nel mese {mese} ci sono {da} DDT ancora da associare.\n"
+            if da and not messagebox.askyesno("Esporta", f"Nel mese {mese} ci sono {da} DDT non completi "
+                                              "(da associare o con campi mancanti).\n"
+                                              "Nell'Excel la colonna «Stato» dice cosa manca.\n\n"
                                               "Esportare comunque?", parent=win):
                 return
             try:
@@ -1536,6 +1608,10 @@ def main():
             ctypes.windll.shcore.SetProcessDpiAwareness(1)
         except Exception:
             pass
+    installato = aggiorna.copia_fuori_posto()
+    if installato:  # aperta una copia vecchia (es. dai Download): parte quella installata, sempre aggiornata
+        aggiorna.avvia(installato)
+        return
     App().mainloop()
 
 

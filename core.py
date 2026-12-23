@@ -232,6 +232,28 @@ class Archivio:
         return aggiunti, aggiornati, saltati
 
     # ---- DDT
+    # campi da compilare perché un DDT sia «Completo» (le note sono facoltative)
+    CAMPI_OBBLIGATORI = (("progressivo", "ID ticket"), ("data_ticket", "data ticket"), ("netto_kg", "peso netto"),
+                         ("numero_ddt", "N. DDT"))
+    _SQL_NON_COMPLETO = ("(d.fornitore_id IS NULL OR d.trasportatore_id IS NULL OR COALESCE(d.progressivo, '') = '' "
+                         "OR d.data_ticket IS NULL OR d.netto_kg IS NULL OR COALESCE(d.numero_ddt, '') = '')")
+
+    @classmethod
+    def mancanti(cls, r: dict) -> list[str]:
+        """Cosa manca a un DDT per essere completo, in parole («fornitore», «N. DDT»…)."""
+        m = [] if r.get("fornitore_id") else ["fornitore"]
+        if not r.get("trasportatore_id"):
+            m.append("trasportatore")
+        m += [nome for campo, nome in cls.CAMPI_OBBLIGATORI if r.get(campo) in (None, "")]
+        return m
+
+    @classmethod
+    def stato_di(cls, r: dict) -> str:
+        """«Da associare» (manca fornitore o trasportatore), «Incompleto» (manca un altro campo), «Completo»."""
+        if not r.get("fornitore_id") or not r.get("trasportatore_id"):
+            return "Da associare"
+        return "Incompleto" if cls.mancanti(r) else "Completo"
+
     def ddt(self, mese: str = "", solo_da_associare: bool = False, cerca: str = "",
             fornitori_ids: list[int] | None = None, trasportatori_ids: list[int] | None = None) -> list[dict]:
         q = """SELECT d.*, COALESCE(d.data_ticket, d.data) AS data_doc,
@@ -243,8 +265,8 @@ class Archivio:
         if mese:
             q += " AND substr(COALESCE(d.data_ticket, d.data), 1, 7) = ?"
             par.append(mese)
-        if solo_da_associare:
-            q += " AND (d.fornitore_id IS NULL OR d.trasportatore_id IS NULL)"
+        if solo_da_associare:  # tutti quelli non completi: da associare e incompleti
+            q += " AND " + self._SQL_NON_COMPLETO
         for colonna, ids in (("d.fornitore_id", fornitori_ids), ("d.trasportatore_id", trasportatori_ids)):
             if ids is not None:  # lista vuota = nessuna voce corrisponde al filtro: nessun DDT
                 q += f" AND {colonna} IN ({','.join('?' * len(ids))})" if ids else " AND 0"
@@ -255,7 +277,8 @@ class Archivio:
             par += [f"%{cerca}%"] * 8
         righe = [dict(r) for r in self.db.execute(q, par).fetchall()]
         for r in righe:
-            r["stato"] = "Associato" if r["fornitore_id"] and r["trasportatore_id"] else "Da associare"
+            r["mancanti"] = self.mancanti(r)
+            r["stato"] = self.stato_di(r)
         righe.sort(key=lambda r: (r["data_doc"], chiave_naturale(r["progressivo"] or r["nome_file"]), r["id"]))
         return righe
 
@@ -281,8 +304,8 @@ class Archivio:
         return self.radice / riga["percorso"]
 
     def conta_da_associare(self) -> int:
-        return self.db.execute(
-            "SELECT COUNT(*) FROM ddt WHERE fornitore_id IS NULL OR trasportatore_id IS NULL").fetchone()[0]
+        """DDT non completi (da associare o incompleti)."""
+        return self.db.execute("SELECT COUNT(*) FROM ddt d WHERE " + self._SQL_NON_COMPLETO).fetchone()[0]
 
 
 # ------------------------------------------------------- sincronizzazione
@@ -593,14 +616,15 @@ def esporta_excel(archivio: Archivio, mese: str, destinazione: Path) -> Path:
     ws.append(intest)
     for c in ws[1]:
         c.font = Font(bold=True, color="FFFFFF")
-        c.fill = PatternFill("solid", fgColor="2340C9")
+        c.fill = PatternFill("solid", fgColor="1F6F4A")
         c.alignment = Alignment(vertical="center", wrap_text=True)
     ws.cell(1, 8).fill = PatternFill("solid", fgColor="D7263D")  # unica colonna da compilare nel gestionale
     for r in righe:
         progr = r["progressivo"] or ""
         ws.append([dt.date.fromisoformat(r["data_doc"]), int(progr) if progr.isdigit() else progr,
                    r["numero_ddt"] or "", numero_se_possibile(r["codice_fornitore"]), r["fornitore"] or "",
-                   r["trasportatore"] or "", r["netto_kg"], "", r["note"] or "", r["stato"],
+                   r["trasportatore"] or "", r["netto_kg"], "", r["note"] or "",
+                   r["stato"] if r["stato"] == "Completo" else f"{r['stato']} – manca {', '.join(r['mancanti'])}",
                    dt.date.fromisoformat(r["data"]), r["nome_file"]])
         riga = ws.max_row
         ws.cell(riga, 1).number_format = "DD/MM/YYYY"
@@ -609,10 +633,10 @@ def esporta_excel(archivio: Archivio, mese: str, destinazione: Path) -> Path:
         ws.cell(riga, 8).fill = PatternFill("solid", fgColor="FDECEE")
         cella = ws.cell(riga, 12)
         cella.hyperlink = str(archivio.percorso_pdf(r))
-        cella.font = Font(color="2340C9", underline="single")
-        if r["stato"] != "Associato":
-            ws.cell(riga, 10).font = Font(color="D7263D", bold=True)
-    larghezze = [13, 10, 14, 12, 30, 26, 14, 16, 28, 13, 13, 18]
+        cella.font = Font(color="1F6F4A", underline="single")
+        if r["stato"] != "Completo":
+            ws.cell(riga, 10).font = Font(color="B45309" if r["stato"] == "Incompleto" else "D7263D", bold=True)
+    larghezze = [13, 10, 14, 12, 30, 26, 14, 16, 28, 30, 13, 18]
     for i, w in enumerate(larghezze, 1):
         ws.column_dimensions[get_column_letter(i)].width = w
     ws.freeze_panes = "A2"
