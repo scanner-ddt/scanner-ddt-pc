@@ -82,6 +82,17 @@ assert [x["id"] for x in a.ddt(trasportatori_ids=[t])] == [r["6619"]["id"]]
 assert a.ddt(fornitori_ids=[]) == [] and len(a.ddt(fornitori_ids=None)) == tutti
 assert len(a.ddt(cerca="Trasporti Verdi")) == 1
 print("filtri fornitore/trasportatore ok")
+# stati nel database: 6619 associato ma senza N. DDT -> Incompleto; con N. DDT -> Completo
+x = [d for d in a.ddt() if d["id"] == r["6619"]["id"]][0]
+print("stato 6619:", x["stato"], x["mancanti"])
+assert x["stato"] == "Incompleto" and "N. DDT" in x["mancanti"]
+prima = a.conta_da_associare()
+a.aggiorna_ddt(x["id"], numero_ddt="10126", netto_kg=x["netto_kg"] or 20420, data_ticket=x["data_ticket"] or "2026-11-14")
+x = [d for d in a.ddt() if d["id"] == r["6619"]["id"]][0]
+assert x["stato"] == "Completo", x
+assert a.conta_da_associare() == prima - 1
+assert all(d["stato"] != "Completo" for d in a.ddt(solo_da_associare=True))
+print("stati ok")
 
 print("--- export")
 mese = "2026-11"; out = core.esporta_excel(a, mese, arch / "Export")

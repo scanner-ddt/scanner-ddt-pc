@@ -57,4 +57,13 @@ b = core.Archivio(T / "arch2")
 agg, mod, salt = b.importa_voci("fornitori", v)
 assert (agg, mod, salt) == (7, 0, []), (agg, mod, salt)
 assert core.rileva_dettaglio([["ID", "Nome"], ["1", "A"], ["2", "B"]], 1, 0, 1) == -1  # nomi unici: niente dettaglio
+# 7) stati: Da associare / Incompleto / Completo
+A = core.Archivio
+base = {"fornitore_id": 1, "trasportatore_id": 2, "progressivo": "6753", "data_ticket": "2026-12-01",
+        "netto_kg": 28640, "numero_ddt": "10126"}
+assert A.stato_di(base) == "Completo" and A.mancanti(base) == []
+assert A.stato_di({**base, "numero_ddt": ""}) == "Incompleto" and A.mancanti({**base, "numero_ddt": ""}) == ["N. DDT"]
+assert A.mancanti({**base, "netto_kg": None, "data_ticket": None}) == ["data ticket", "peso netto"]
+assert A.stato_di({**base, "trasportatore_id": None}) == "Da associare"
+assert A.mancanti({**base, "fornitore_id": None, "numero_ddt": None}) == ["fornitore", "N. DDT"]
 print("TEST IMPORT SUPERATI")
