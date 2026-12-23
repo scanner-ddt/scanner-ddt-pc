@@ -36,11 +36,21 @@ jobs:
       - name: Crea ScannerDDT-PC.exe
         run: pyinstaller --noconfirm --onefile --windowed --name ScannerDDT-PC --icon icona.ico --add-data "icona.ico;." --collect-all pymupdf app.py
 
-      - name: Salva il programma tra gli artefatti
+      - name: Crea il programma di installazione ScannerDDT-Setup.exe
+        shell: pwsh
+        run: |
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) { choco install innosetup -y --no-progress }
+          & $iscc "/DVersione=build ${{ github.run_number }}" installa.iss
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+
+      - name: Salva i programmi tra gli artefatti
         uses: actions/upload-artifact@v4
         with:
           name: ScannerDDT-PC
-          path: dist/ScannerDDT-PC.exe
+          path: |
+            dist/ScannerDDT-PC.exe
+            dist/ScannerDDT-Setup.exe
 
       - name: Pubblica nella release "ultima"
         shell: bash
@@ -48,6 +58,6 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh release delete ultima --yes --cleanup-tag || true
-          gh release create ultima dist/ScannerDDT-PC.exe \
+          gh release create ultima dist/ScannerDDT-Setup.exe dist/ScannerDDT-PC.exe \
             --title "Scanner DDT PC - ultima versione" \
-            --notes "Compilato automaticamente (build ${{ github.run_number }}). Scarica ScannerDDT-PC.exe e avvialo."
+            --notes "Compilato automaticamente (build ${{ github.run_number }}). Prima installazione: scarica ScannerDDT-Setup.exe e avvialo. Gli aggiornamenti si fanno dal programma (Verifica aggiornamenti)."
